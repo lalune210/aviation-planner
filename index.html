@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b1724" />
+  <meta name="description" content="Offline-first flight planning: nav log, doghouse, fuel, W&B, maps, trip notes" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" href="./icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>Aviation Planner – วางแผนการบิน</title>
+</head>
+<body>
+  <header class="topbar no-print">
+    <div class="brand">✈️ <span>Aviation Planner</span></div>
+    <select id="tripSelect" title="ทริปปัจจุบัน"></select>
+    <span id="netBadge" class="badge"></span>
+    <span id="syncBadge" class="badge"></span>
+  </header>
+  <nav class="tabs no-print" id="tabs">
+    <a href="#/trips">🗂️<span>ทริป</span></a>
+    <a href="#/route">🗺️<span>เส้นทาง</span></a>
+    <a href="#/navlog">🧭<span>Nav Log</span></a>
+    <a href="#/wx">🌦️<span>อากาศ</span></a>
+    <a href="#/airport">🛬<span>สนามบิน</span></a>
+    <a href="#/wb">⚖️<span>W&amp;B</span></a>
+    <a href="#/perf">🛫<span>Perf</span></a>
+    <a href="#/fpl">📄<span>FPL</span></a>
+    <a href="#/log">📖<span>Logbook</span></a>
+    <a href="#/notes">📒<span>บันทึก</span></a>
+    <a href="#/calc">🧮<span>คำนวณ</span></a>
+    <a href="#/settings">⚙️<span>ตั้งค่า</span></a>
+  </nav>
+  <main id="view"></main>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

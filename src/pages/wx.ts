@@ -1,0 +1,95 @@
+import { state } from '../app.ts';
+import { getLocal, setLocal } from '../lib/db.ts';
+import { refreshStations, getWx, refreshSigmets, refreshPireps, refreshNotams, ageLabel, ageMin, NOTAM_LINKS, type SigmetItem } from '../lib/weather.ts';
+import { decodeMetar, splitTaf, describeMetar, CAT_COLOR } from '../lib/metar.ts';
+import { tripStations } from '../lib/autoupdate.ts';
+import { pointInPolygon } from '../lib/wb.ts';
+import { gcInterpolate } from '../lib/nav.ts';
+import { esc, toast, $ } from '../ui.ts';
+
+export function render(view: HTMLElement) {
+  const trip = state.trip;
+  view.innerHTML = `
+  <div class="card"><div class="row between"><h2>อากาศ &amp; NOTAM</h2>
+    <div class="row"><input id="wxExtra" placeholder="สถานีเพิ่ม เช่น VTBD VTSP" data-upper /><button class="btn primary" id="wxRefresh">⟳ อัปเดต</button></div></div>
+    <p class="muted small" id="wxSrc"></p></div>
+  <div id="wxList"></div>
+  <div class="card"><h3>SIGMET ตามเส้นทาง</h3><div id="sigList" class="muted">—</div></div>
+  <div class="card"><h3>PIREP (6 ชม.ล่าสุด ใกล้เส้นทาง)</h3><div id="pirepList" class="muted">—</div></div>
+  <div class="card"><h3>NOTAM</h3><div id="notamBox"></div>
+    <p class="small">แหล่ง NOTAM อย่างเป็นทางการ (ฟรี):</p><ul class="small">${NOTAM_LINKS.map((l) => `<li><a href="${l.url}" target="_blank" rel="noopener">${esc(l.name)}</a></li>`).join('')}</ul>
+    <p class="warnbox small">ข้อจำกัด: ไม่มีแหล่ง NOTAM สากลที่ฟรีและไม่ต้องใช้ key – ระบบ FAA NOTAM API (ไม่บังคับ) ต้องสมัคร key ฟรีเองและผ่าน proxy ของคุณ ข้อมูลครอบคลุมหลักสหรัฐฯ (ต่างประเทศอาจไม่ครบ) · ต้องตรวจ NOTAM/AIP SUP ของรัฐนั้นจากแหล่งทางการเสมอก่อนบิน</p></div>`;
+
+  const stations = async () => {
+    const extra = (await getLocal<string>('wx.extra', '')).split(/[\s,]+/).filter(Boolean);
+    return [...new Set([...tripStations(trip), ...extra.map((s) => s.toUpperCase())])];
+  };
+  getLocal<string>('wx.extra', '').then((v) => ($<HTMLInputElement>('#wxExtra', view).value = v));
+  $('#wxExtra', view).addEventListener('change', (e) => setLocal('wx.extra', (e.target as HTMLInputElement).value.toUpperCase()));
+
+  async function draw() {
+    const st = await stations();
+    const list = $('#wxList', view);
+    if (!st.length) { list.innerHTML = '<div class="card muted">ยังไม่มีสนามบินในทริป – เพิ่มสนามบินในหน้าเส้นทาง หรือพิมพ์สถานีด้านบน</div>'; return; }
+    const cards: string[] = [];
+    for (const id of st) {
+      const w = await getWx(id);
+      const d = w.metar ? decodeMetar(w.metar.raw) : null;
+      const old = w.metar && ageMin(w.metar.time) > 90;
+      cards.push(`<div class="card wxcard"><div class="row between"><h3>${esc(id)} ${d ? `<span class="cat" style="background:${CAT_COLOR[d.category]}">${d.category}</span>` : ''}</h3>
+        <span class="small ${old ? 'err' : 'muted'}">${w.metar ? `METAR อายุ ${ageLabel(w.metar.time)}${old ? ' ⚠ เก่า' : ''} · ดึงเมื่อ ${ageLabel(w.metar.fetchedAt)} ที่แล้ว (${esc(w.metar.source)})` : 'ยังไม่มีข้อมูลใน cache'}</span></div>
+        ${w.metar ? `<pre class="mono raw">${esc(w.metar.raw)}</pre><ul class="small">${describeMetar(d!).map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+        ${w.taf ? `<h4>TAF <span class="muted small">ออกเมื่อ ${ageLabel(w.taf.time)} ที่แล้ว</span></h4><div class="taf">${splitTaf(w.taf.raw).map((g) => `<div class="tafline"><span class="cat" style="background:${CAT_COLOR[g.cat]}">${g.cat}</span> <span class="mono">${esc(g.text)}</span></div>`).join('')}</div>` : ''}
+      </div>`);
+    }
+    list.innerHTML = cards.join('') + '<p class="muted small">Flight category ตามเกณฑ์ FAA/NWS (VFR ceiling >3000 ft & vis >5 SM · MVFR 1000–3000 ft / 3–5 SM · IFR 500–<1000 ft / 1–<3 SM · LIFR <500 ft / <1 SM) – ใช้เป็นตัวช่วยดูเท่านั้น เกณฑ์ VMC ตาม ICAO Annex 2 Table 3-1</p>';
+  }
+  function routeBox(): [number, number, number, number] | null {
+    if (!trip || !trip.waypoints.length) return null;
+    const la = trip.waypoints.map((w) => w.lat), lo = trip.waypoints.map((w) => w.lon);
+    return [Math.min(...la) - 1, Math.min(...lo) - 1, Math.max(...la) + 1, Math.max(...lo) + 1];
+  }
+  async function drawSig() {
+    const items = await refreshSigmets();
+    const box = routeBox(); const el = $('#sigList', view);
+    const pts = trip ? trip.waypoints.flatMap((w, i) => (i ? [0.25, 0.5, 0.75, 1].map((f) => gcInterpolate(trip.waypoints[i - 1], w, f)) : [w])) : [];
+    const now = Date.now();
+    const hit = (s: SigmetItem) => s.to > now && s.coords.length > 2 && pts.some((p) => pointInPolygon(p.lon, p.lat, s.coords.map((c) => ({ x: c.lon, y: c.lat }))));
+    const near = (s: SigmetItem) => box && s.to > now && s.coords.some((c) => c.lat >= box[0] - 3 && c.lat <= box[2] + 3 && c.lon >= box[1] - 3 && c.lon <= box[3] + 3);
+    const rel = items.filter((s) => hit(s) || near(s));
+    el.innerHTML = rel.length ? rel.map((s) => `<div class="item ${hit(s) ? 'bad' : ''}"><div><b>${hit(s) ? '⚠ ตัดเส้นทาง · ' : ''}${esc(s.hazard)} ${esc(s.qualifier || '')}</b> ${esc(s.fir || '')} · ${s.base ?? 'SFC'}–${s.top ?? '?'} ft · ถึง ${new Date(s.to).toISOString().slice(11, 16)}Z<pre class="mono small">${esc(s.raw)}</pre></div></div>`).join('') : (items.length ? 'ไม่มี SIGMET ใกล้เส้นทาง' : 'ไม่มีข้อมูล (ออฟไลน์ หรือยังไม่ตั้ง proxy/snapshot)');
+  }
+  async function drawPirep() {
+    const box = routeBox(); const el = $('#pirepList', view); if (!box) return;
+    const items = await refreshPireps(box);
+    el.innerHTML = items.length ? items.slice(0, 40).map((p) => `<div class="mono small">${esc(p.raw)}</div>`).join('') : 'ไม่มี PIREP ในพื้นที่ (พบบ่อยในสหรัฐฯ เท่านั้น)';
+  }
+  async function drawNotam(force = false) {
+    const el = $('#notamBox', view);
+    const cfg = await getLocal<{ clientId?: string }>('notam.faa', {});
+    const proxy = await getLocal<string>('wx.proxy', '');
+    if (!cfg.clientId || !proxy) { el.innerHTML = '<p class="muted small">ยังไม่ได้ตั้งค่า FAA NOTAM API (ไม่บังคับ) – ตั้งค่า key ของคุณและ proxy ได้ที่หน้าตั้งค่า</p>'; return; }
+    const out: string[] = [];
+    for (const id of await stations()) {
+      try {
+        const r = await refreshNotams(id, force);
+        out.push(`<h4>${esc(id)} <span class="muted small">${r ? r.items.length + ' รายการ · ' + ageLabel(r.fetchedAt) + ' ที่แล้ว' : ''}</span></h4>` + (r?.items.map((n) => `<pre class="mono small notam">${esc(n.number || '')} ${esc(n.text || '')}\n${esc(n.start || '')} – ${esc(n.end || '')}</pre>`).join('') || '<p class="muted small">ไม่มี/ไม่พบ</p>'));
+      } catch (e: any) { out.push(`<p class="err small">${esc(id)}: ${esc(e.message)}</p>`); }
+    }
+    el.innerHTML = out.join('');
+  }
+  async function refresh(force: boolean) {
+    const src = $('#wxSrc', view);
+    if (navigator.onLine) {
+      src.textContent = 'กำลังอัปเดต…';
+      const r = await refreshStations(await stations(), force, force ? 0 : 10);
+      const proxy = await getLocal<string>('wx.proxy', '');
+      src.innerHTML = r.errors.length && !r.metars
+        ? `⚠ ดึงข้อมูลสดไม่ได้ (${esc(r.errors.join('; '))}). aviationweather.gov ไม่อนุญาต CORS จากเบราว์เซอร์ – ตั้ง proxy ฟรีของคุณเอง (Cloudflare Worker) ในหน้าตั้งค่า หรือใช้ snapshot อัตโนมัติจาก GitHub Actions${r.source === 'snapshot' ? ' (ใช้ snapshot แล้ว)' : ''}`
+        : `แหล่ง: ${esc(r.source || 'cache')} ${proxy ? '(ผ่าน proxy ของคุณ)' : ''} · NOAA aviationweather.gov Data API (ฟรี) · อัปเดตอัตโนมัติทุก 15 นาทีเมื่อออนไลน์`;
+    } else src.textContent = '○ ออฟไลน์ – แสดงข้อมูลที่เก็บไว้ล่าสุด (ดูอายุข้อมูลแต่ละรายการ)';
+    await draw(); drawSig(); drawPirep(); drawNotam(force);
+  }
+  $('#wxRefresh', view).addEventListener('click', () => refresh(true).catch((e) => toast(e.message, 'err')));
+  draw(); refresh(false).catch(() => {});
+}

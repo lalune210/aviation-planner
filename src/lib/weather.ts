@@ -1,0 +1,177 @@
+// Aviation weather (METAR/TAF/SIGMET/PIREP) from the free NOAA aviationweather.gov Data API, plus forecast winds
+// aloft from Open-Meteo. aviationweather.gov sends no CORS headers, so a browser needs one of:
+//   1) the user's own free proxy (Cloudflare Worker template in /proxy) – set in Settings
+//   2) direct call (works if the API ever enables CORS, or in a native wrapper)
+//   3) same-origin snapshot ./wx/latest.json produced by the free GitHub Actions workflow (.github/workflows/deploy.yml)
+import { cacheGet, cacheSet, cacheKeys, getLocal } from './db.ts';
+
+const AWC = 'https://aviationweather.gov/api/data/';
+export interface WxItem { station: string; raw: string; time: number; fetchedAt: number; source: string }
+export interface SigmetItem { id: string; fir?: string; hazard: string; qualifier?: string; raw: string; from: number; to: number; base?: number | null; top?: number | null; coords: { lat: number; lon: number }[] }
+export interface PirepItem { raw: string; lat: number; lon: number; time: number; fl?: number | null; acType?: string }
+
+let directFailedAt = 0;
+async function proxyBase(): Promise<string> { return ((await getLocal<string>('wx.proxy', '')) || '').replace(/\/+$/, ''); }
+
+/** Fetch an AWC data endpoint via proxy -> direct. Returns parsed JSON and which path worked. */
+async function awc(path: string): Promise<{ data: any; source: string }> {
+  const errors: string[] = [];
+  const p = await proxyBase();
+  if (p) {
+    try { const r = await fetch(`${p}/awc/api/data/${path}`, { cache: 'no-store' }); if (r.ok) return { data: await r.json(), source: 'proxy' }; errors.push('proxy ' + r.status); }
+    catch (e: any) { errors.push('proxy ' + e.message); }
+  }
+  // direct call: blocked by CORS today; retried at most every 6 h in case NOAA enables CORS (avoids console noise)
+  if (Date.now() - directFailedAt > 6 * 3600000) {
+    try { const r = await fetch(AWC + path, { cache: 'no-store' }); if (r.ok) return { data: await r.json(), source: 'aviationweather.gov' }; errors.push('direct ' + r.status); }
+    catch { directFailedAt = Date.now(); errors.push('direct: CORS/network'); }
+  } else errors.push('direct: CORS (skipped)');
+  throw new Error(errors.join('; '));
+}
+let snapP: Promise<any> | null = null;
+async function snapshot(): Promise<any | null> {
+  if (!snapP) snapP = fetch(new URL('wx/latest.json', document.baseURI).href, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  const s = await snapP; snapP = null; return s;
+}
+
+export interface WxFetchResult { metars: number; tafs: number; source: string; errors: string[] }
+/** Refresh METAR+TAF for stations (ICAO codes). Respects a minimum interval per station unless force. */
+export async function refreshStations(stations: string[], force = false, minIntervalMin = 10): Promise<WxFetchResult> {
+  const ids = [...new Set(stations.map((s) => s.toUpperCase()).filter((s) => /^[A-Z0-9]{3,4}$/.test(s)))];
+  const res: WxFetchResult = { metars: 0, tafs: 0, source: '', errors: [] };
+  if (!ids.length || !navigator.onLine) return res;
+  const due: string[] = [];
+  for (const id of ids) { const c = await cacheGet<WxItem>('wx', 'metar:' + id); if (force || !c || Date.now() - c.fetchedAt > minIntervalMin * 60000) due.push(id); }
+  if (!due.length) return res;
+  const now = Date.now();
+  const store = async (kind: 'metar' | 'taf', items: { station: string; raw: string; time: number }[], source: string) => {
+    for (const it of items) {
+      const prev = await cacheGet<WxItem>('wx', `${kind}:${it.station}`);
+      if (!prev || it.time >= prev.time) await cacheSet('wx', `${kind}:${it.station}`, { ...it, fetchedAt: now, source });
+      else await cacheSet('wx', `${kind}:${it.station}`, { ...prev, fetchedAt: now });
+    }
+    if (kind === 'metar') res.metars += items.length; else res.tafs += items.length;
+  };
+  try {
+    const [m, t] = await Promise.all([awc(`metar?ids=${due.join(',')}&format=json`), awc(`taf?ids=${due.join(',')}&format=json`)]);
+    await store('metar', (m.data || []).map((x: any) => ({ station: x.icaoId, raw: x.rawOb, time: (x.obsTime || 0) * 1000 })), m.source);
+    await store('taf', (t.data || []).map((x: any) => ({ station: x.icaoId, raw: x.rawTAF, time: Date.parse(x.issueTime) || (x.validTimeFrom || 0) * 1000 })), t.source);
+    res.source = m.source;
+  } catch (e: any) {
+    res.errors.push(e.message);
+    const s = await snapshot();
+    if (s) {
+      const pick = (arr: any[]) => (arr || []).filter((x: any) => due.includes(x.icaoId));
+      await store('metar', pick(s.metars).map((x: any) => ({ station: x.icaoId, raw: x.rawOb, time: (x.obsTime || 0) * 1000 })), 'snapshot ' + s.generated);
+      await store('taf', pick(s.tafs).map((x: any) => ({ station: x.icaoId, raw: x.rawTAF, time: Date.parse(x.issueTime) || 0 })), 'snapshot ' + s.generated);
+      res.source = 'snapshot';
+    }
+  }
+  return res;
+}
+
+export async function getWx(station: string) {
+  const id = station.toUpperCase();
+  return { metar: await cacheGet<WxItem>('wx', 'metar:' + id), taf: await cacheGet<WxItem>('wx', 'taf:' + id) };
+}
+
+/** International SIGMETs (global list) + US AIRMET/SIGMET; cached as one record. */
+export async function refreshSigmets(force = false): Promise<SigmetItem[]> {
+  const c = await cacheGet<{ items: SigmetItem[]; fetchedAt: number }>('wx', 'sigmet:all');
+  if (!force && c && Date.now() - c.fetchedAt < 15 * 60000) return c.items;
+  if (!navigator.onLine) return c?.items || [];
+  let list: any[] = [];
+  try { list = (await awc('isigmet?format=json')).data || []; }
+  catch { const s = await snapshot(); list = s?.isigmets || []; if (!s) return c?.items || []; }
+  const items: SigmetItem[] = list.map((x: any, k: number) => ({
+    id: `${x.firId || x.icaoId}-${x.seriesId || k}-${x.validTimeFrom}`, fir: x.firName || x.firId, hazard: x.hazard, qualifier: x.qualifier, raw: x.rawSigmet || '',
+    from: (x.validTimeFrom || 0) * 1000, to: (x.validTimeTo || 0) * 1000, base: x.base, top: x.top, coords: (x.coords || []).map((p: any) => ({ lat: +p.lat, lon: +p.lon }))
+  }));
+  await cacheSet('wx', 'sigmet:all', { items, fetchedAt: Date.now() });
+  return items;
+}
+export async function refreshPireps(bbox: [number, number, number, number], force = false): Promise<PirepItem[]> {
+  const key = 'pirep:' + bbox.map((v) => v.toFixed(0)).join(',');
+  const c = await cacheGet<{ items: PirepItem[]; fetchedAt: number }>('wx', key);
+  if (!force && c && Date.now() - c.fetchedAt < 15 * 60000) return c.items;
+  if (!navigator.onLine) return c?.items || [];
+  let list: any[] = [];
+  try { list = (await awc(`pirep?bbox=${bbox.map((v) => v.toFixed(2)).join(',')}&age=6&format=json`)).data || []; }
+  catch { const s = await snapshot(); list = (s?.pireps || []).filter((p: any) => p.lat >= bbox[0] && p.lat <= bbox[2] && p.lon >= bbox[1] && p.lon <= bbox[3]); }
+  const items = list.map((p: any) => ({ raw: p.rawOb, lat: p.lat, lon: p.lon, time: (p.obsTime || 0) * 1000, fl: p.fltLvl, acType: p.acType }));
+  await cacheSet('wx', key, { items, fetchedAt: Date.now() });
+  return items;
+}
+export async function wxCacheSummary() {
+  const keys = await cacheKeys('wx');
+  const metarKeys = keys.filter((k) => k.startsWith('metar:'));
+  const items = await Promise.all(metarKeys.map((k) => cacheGet<WxItem>('wx', k)));
+  const t = items.map((m) => m?.fetchedAt || 0).filter(Boolean);
+  return { metars: metarKeys.length, tafs: keys.filter((k) => k.startsWith('taf:')).length, newest: t.length ? Math.max(...t) : 0, oldest: t.length ? Math.min(...t) : 0 };
+}
+
+/** Age helpers: METAR older than 90 min or TAF past validity get warnings. */
+export const ageMin = (t: number) => Math.round((Date.now() - t) / 60000);
+export function ageLabel(t: number) { const m = ageMin(t); return m < 60 ? `${m} นาที` : m < 2880 ? `${(m / 60).toFixed(1)} ชม.` : `${Math.round(m / 1440)} วัน`; }
+
+// ---------- winds aloft (Open-Meteo, free, keyless, CORS) ----------
+const LEVELS: [number, number][] = [[1000, 364], [975, 1060], [950, 1773], [925, 2500], [900, 3243], [850, 4781], [800, 6394], [750, 8091], [700, 9882], [650, 11780], [600, 13801], [550, 15962], [500, 18289], [400, 23574], [300, 30065]];
+export function levelsFor(altFt: number): [[number, number], [number, number], number] {
+  if (altFt <= LEVELS[0][1]) return [LEVELS[0], LEVELS[0], 0];
+  for (let i = 0; i < LEVELS.length - 1; i++) if (altFt <= LEVELS[i + 1][1]) return [LEVELS[i], LEVELS[i + 1], (altFt - LEVELS[i][1]) / (LEVELS[i + 1][1] - LEVELS[i][1])];
+  const l = LEVELS[LEVELS.length - 1]; return [l, l, 0];
+}
+/** Interpolate wind between two levels using u/v components. dir = FROM (true). */
+export function interpWind(d1: number, s1: number, d2: number, s2: number, t: number) {
+  const r = Math.PI / 180;
+  const u = (1 - t) * (-s1 * Math.sin(d1 * r)) + t * (-s2 * Math.sin(d2 * r));
+  const v = (1 - t) * (-s1 * Math.cos(d1 * r)) + t * (-s2 * Math.cos(d2 * r));
+  const spd = Math.hypot(u, v); const dir = ((Math.atan2(-u, -v) / r) + 360) % 360;
+  return { dir, spd };
+}
+export interface WindAloft { dir: number; spd: number; tempC: number | null }
+/** points: leg midpoints with altitude and time (UTC). One request for all points. */
+export async function windsAloft(points: { lat: number; lon: number; altFt: number; time: Date }[]): Promise<WindAloft[]> {
+  if (!points.length) return [];
+  // only request the pressure levels actually needed, and only as many days as needed (lower Open-Meteo usage cost)
+  const lv = [...new Set(points.flatMap((p) => { const [a, b] = levelsFor(p.altFt); return [a[0], b[0]]; }))];
+  const days = Math.min(16, Math.max(1, Math.ceil((Math.max(...points.map((p) => p.time.getTime())) - Date.now()) / 864e5) + 1));
+  const vars = lv.flatMap((p) => [`wind_speed_${p}hPa`, `wind_direction_${p}hPa`, `temperature_${p}hPa`]).join(',');
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${points.map((p) => p.lat.toFixed(3)).join(',')}&longitude=${points.map((p) => p.lon.toFixed(3)).join(',')}&hourly=${vars}&wind_speed_unit=kn&timezone=GMT&forecast_days=${days}`;
+  const r = await fetch(url);
+  if (!r.ok) throw new Error('Open-Meteo ' + r.status);
+  let j = await r.json(); if (!Array.isArray(j)) j = [j];
+  return points.map((p, k) => {
+    const h = j[k].hourly; const target = p.time.toISOString().slice(0, 13) + ':00';
+    let idx = h.time.indexOf(target); if (idx < 0) idx = 0;
+    const [a, b, t] = levelsFor(p.altFt);
+    const w = interpWind(h[`wind_direction_${a[0]}hPa`][idx], h[`wind_speed_${a[0]}hPa`][idx], h[`wind_direction_${b[0]}hPa`][idx], h[`wind_speed_${b[0]}hPa`][idx], t);
+    const ta = h[`temperature_${a[0]}hPa`][idx], tb = h[`temperature_${b[0]}hPa`][idx];
+    return { dir: Math.round(w.dir), spd: Math.round(w.spd), tempC: ta == null ? null : Math.round(ta + (tb - ta) * t) };
+  });
+}
+
+// ---------- NOTAM (optional FAA NOTAM API with the user's own free key, via the user's proxy) ----------
+export interface NotamItem { id: string; number: string; location: string; text: string; start?: string; end?: string }
+export async function refreshNotams(icao: string, force = false): Promise<{ items: NotamItem[]; fetchedAt: number } | null> {
+  const key = 'notam:' + icao;
+  const c = await cacheGet<{ items: NotamItem[]; fetchedAt: number }>('notam', key);
+  if (!force && c && Date.now() - c.fetchedAt < 30 * 60000) return c;
+  const cfg = await getLocal<{ clientId?: string; clientSecret?: string }>('notam.faa', {});
+  const p = await proxyBase();
+  if (!cfg.clientId || !cfg.clientSecret || !p || !navigator.onLine) return c || null;
+  const r = await fetch(`${p}/faa/notams?icaoLocation=${encodeURIComponent(icao)}&pageSize=200`, { headers: { 'x-faa-client-id': cfg.clientId, 'x-faa-client-secret': cfg.clientSecret }, cache: 'no-store' });
+  if (!r.ok) throw new Error('FAA NOTAM ' + r.status);
+  const j = await r.json();
+  const items: NotamItem[] = (j.items || []).map((it: any) => { const n = it.properties?.coreNOTAMData?.notam || {}; return { id: n.id, number: n.number, location: n.icaoLocation || n.location, text: n.text, start: n.effectiveStart, end: n.effectiveEnd }; });
+  const rec = { items, fetchedAt: Date.now() };
+  await cacheSet('notam', key, rec);
+  return rec;
+}
+export const NOTAM_LINKS = [
+  { name: 'CAAT eAIP Thailand (กพท.) – AIP, AIP SUP, AIC', url: 'https://aip.caat.or.th/' },
+  { name: 'AEROTHAI (บวท.) – AIS / NOTAM Office', url: 'https://www.aerothai.co.th/' },
+  { name: 'FAA NOTAM Search (ค้นหา NOTAM ต่างประเทศด้วยรหัส ICAO ได้ฟรี)', url: 'https://notams.aim.faa.gov/notamSearch/' },
+  { name: 'ICAO API Data Service (iSTARS)', url: 'https://www.icao.int/api-data-service' },
+  { name: 'EUROCONTROL EAD Basic (ยุโรป, ลงทะเบียนฟรี)', url: 'https://www.ead.eurocontrol.int/' }
+];

@@ -1,0 +1,31 @@
+{
+  "name": "aviation-planner",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Offline-first flight planning PWA (nav log, doghouse, TOC/TOD, fuel, W&B, T/O-LDG performance, weather, NOTAM links, airspace, FPL, logbook, GPS, maps)",
+  "scripts": {
+    "dev": "vite",
+    "datasets": "node scripts/build-datasets.mjs",
+    "icons": "python3 scripts/make-icons.py",
+    "build": "vite build && node scripts/postbuild.mjs",
+    "preview": "vite preview --outDir app --port 4791",
+    "test": "node --test tests/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "wx": "node scripts/fetch-weather.mjs app",
+    "test:proxy": "node proxy/test-worker.mjs",
+    "test:e2e": "node tests/e2e.mjs && node tests/sync-e2e.mjs"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "geomagnetism": "^0.2.0",
+    "idb": "^8.0.4",
+    "leaflet": "^1.9.4"
+  },
+  "devDependencies": {
+    "@types/leaflet": "^1.9.23",
+    "puppeteer-core": "^25.19.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
+  }
+}

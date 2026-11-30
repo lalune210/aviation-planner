@@ -1,0 +1,12 @@
+node_modules/
+dist/
+app/
+*.log
+*.zip
+.env
+.env.*
+*.pem
+*.key
+.wrangler/
+.dev.vars
+/tmp/
