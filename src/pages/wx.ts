@@ -91,5 +91,5 @@ export function render(view: HTMLElement) {
     await draw(); drawSig(); drawPirep(); drawNotam(force);
   }
   $('#wxRefresh', view).addEventListener('click', () => refresh(true).catch((e) => toast(e.message, 'err')));
-  draw(); refresh(false).catch(() => {});
+  draw(); refresh(false).catch((e) => { $('#wxSrc', view).textContent = '⚠ ' + (e?.message || e); console.warn('wx refresh', e); });
 }
