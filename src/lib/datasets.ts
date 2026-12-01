@@ -1,7 +1,7 @@
 // Airport/runway/frequency/navaid datasets: bundled JSON (works offline from first install) +
 // background refresh from OurAirports into IndexedDB when online.
 import { cacheGet, cacheSet, getLocal, setLocal } from './db.ts';
-import { OA_BASE, DATASETS, type DatasetName, type DatasetFile } from './ourairports.ts';
+import { OA_BASE, DATASETS, REDUCERS, type DatasetName, type DatasetFile } from './ourairports.ts';
 
 export interface DatasetStatus { name: DatasetName; source: string; count: number; origin: 'bundled' | 'updated'; generated: string; sourceLastModified?: string | null; lastCheck?: number; error?: string }
 const mem = new Map<DatasetName, Promise<DatasetFile>>();
@@ -55,7 +55,7 @@ export function updateDatasets(opts: { force?: boolean; ignoreAge?: boolean; min
           const text = await (await fetch(url, { cache: 'no-store' })).text();
           const rows = await reduceInWorker(name, text);
           if (rows.length < cur.rows.length * 0.8) throw new Error(`ข้อมูลใหม่น้อยผิดปกติ (${rows.length}) – ไม่แทนที่`);
-          const file: DatasetFile = { source: 'OurAirports (public domain) ' + url, generated: new Date().toISOString(), sourceLastModified: lm, fields: cur.fields, rows };
+          const file: DatasetFile = { source: 'OurAirports (public domain) ' + url, generated: new Date().toISOString(), sourceLastModified: lm, fields: REDUCERS[name].fields, rows };
           await cacheSet('datasets', name, file);
           mem.set(name, Promise.resolve(file));
           updated++;

@@ -30,8 +30,8 @@ export async function runAutoUpdate(getTrip: () => Trip | null, onTripChanged: (
     // 1) weather for the active trip (every 15 min)
     const trip = getTrip();
     const st = tripStations(trip);
-    if (st.length && (opts.force || now - (status.weather || 0) > 15 * 60000)) {
-      const r = await refreshStations(st, !!opts.force, 15);
+    if (st.length && (opts.force || now - (status.weather || 0) > 9 * 60000)) {
+      const r = await refreshStations(st, !!opts.force, 9);
       if (r.errors.length && !r.metars) errors.push('weather: ' + r.errors.join(', '));
       await refreshSigmets().catch(() => {});
       set({ weather: Date.now() });

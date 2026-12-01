@@ -1,13 +1,13 @@
 # Free deploy to GitHub Pages (Settings → Pages → Source: GitHub Actions).
-# Also refreshes the same-origin weather snapshot app/wx/latest.json every 30 minutes (free for public repos;
-# GitHub Pages on the free plan needs a public repo). Edit wx-config.json for your stations.
+# Bakes a same-origin weather snapshot app/wx/latest.json into each deploy (offline fallback). The live ~10-minute
+# weather feed is .github/workflows/weather.yml (wx-data branch) – no redeploy needed. Edit wx-config.json for stations.
 # Note: GitHub pauses scheduled workflows after 60 days without repo activity – push any commit to resume.
 name: Deploy to GitHub Pages
 on:
   push: { branches: [main] }
   workflow_dispatch:
   schedule:
-    - cron: '7,37 * * * *'
+    - cron: '17 */6 * * *'
 permissions: { contents: read, pages: write, id-token: write }
 concurrency: { group: pages, cancel-in-progress: true }
 jobs:

@@ -7,7 +7,7 @@ await page.setViewport({ width: 1300, height: 900 });
 const errors = [];
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 page.on('console', (m) => { if (m.type() === 'warn' && !/apple-mobile/.test(m.text())) console.log('warn:', m.text()); });
-page.on('response', (r) => { if (r.url().includes('open-meteo')) console.log('elev resp', r.status()); });
+page.on('response', (r) => { if (r.url().includes('open-meteo')) console.log('elev resp', r.status(), new Date().toISOString().slice(14, 19)); });
 page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const ok = (cond, msg) => { console.log((cond ? 'PASS ' : 'FAIL ') + msg); if (!cond) process.exitCode = 1; };
@@ -26,10 +26,43 @@ await page.click('[data-rm="3"]'); await sleep(200);
 await page.type('#altQ', 'VTCL'); await page.click('#altSet'); await sleep(500);
 ok((await page.$eval('#altInfo', (e) => e.textContent)).includes('VTCL'), 'alternate set');
 ok(await page.$$eval('.leaflet-marker-icon', (m) => m.length) >= 3, 'map markers drawn');
+if (!process.env.SKIP_V3) {
+// v3: radial/DME waypoint from a navaid (BKK VOR-DME, station var used) and from an airport
+await page.type('#rdRef', 'BKK'); await page.type('#rdRad', '045'); await page.type('#rdDme', '25'); await sleep(1500);
+const rdInfo = await page.$eval('#rdInfo', (e) => e.textContent);
+console.log('rdInfo:', rdInfo);
+ok(/BKK R045\/25/.test(rdInfo) && !(await page.$eval('#rdAdd', (b) => b.disabled)), 'radial/DME preview from BKK');
+await page.click('#rdAdd'); await sleep(400);
+let wl = await page.$eval('#wpList', (e) => e.textContent);
+ok(/BKK R045\/25/.test(wl), 'radial/DME waypoint added to route');
+await page.type('#rdShow', 'BKK'); await page.$eval('#rdShow', (e) => e.dispatchEvent(new Event('change', { bubbles: true }))); await sleep(800);
+wl = await page.$eval('#wpList', (e) => e.textContent);
+console.log('wpList with R/DME:', wl.replace(/\s+/g, ' ').slice(0, 400));
+ok(/R045 \/ 25\.0/.test(wl), 'R/DME column shows R045 / 25.0 for that point');
+await page.$eval('[data-rm="3"]', (b) => b.click()); await sleep(300);
+ok((await page.$$eval('#wpList tbody tr', (r) => r.length)) === 3, 'radial point removed again');
+await page.$eval('#rdShow', (e) => { e.value = ''; e.dispatchEvent(new Event('change', { bubbles: true })); }); await sleep(300);
+// v3: measure tool
+await page.click('#measBtn'); await sleep(200);
+const mb = await page.$eval('#map', (e) => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; });
+const before = await page.$$eval('#wpList tbody tr', (r) => r.length);
+for (const [fx, fy] of [[0.3, 0.4], [0.7, 0.4], [0.7, 0.7]]) { await page.mouse.click(mb.x + mb.w * fx, mb.y + mb.h * fy); await sleep(700); }
+const mt = await page.$eval('#measInfo', (e) => e.textContent);
+console.log('measure:', mt.replace(/\s+/g, ' ').slice(0, 200));
+ok((await page.$$eval('#measInfo tbody tr', (r) => r.length)) === 2 && /รวม/.test(mt) && /°M/.test(mt), 'measure: 2 segments with true/mag bearing and total');
+ok((await page.$$eval('#wpList tbody tr', (r) => r.length)) === before, 'measuring does not add waypoints');
+await page.click('#measClr'); await page.click('#measBtn'); await sleep(200);
+}
 await page.goto(APP + '#/navlog'); await sleep(800);
 await page.$eval('[data-bind="etdUtc"]', (e) => { e.value = '01:30'; e.dispatchEvent(new Event('change', { bubbles: true })); });
 await page.$eval('[data-bind="fuel.onBoard"]', (e) => { e.value = '50'; e.dispatchEvent(new Event('change', { bubbles: true })); });
 await page.type('#allAlt', '6500'); await page.type('#allWd', '270'); await page.type('#allWs', '15'); await page.click('#applyAll'); await sleep(400);
+// v3: simple flight log by default
+const simp = await page.$$eval('.tbl.navlog.simple tbody tr', (r) => r.map((tr) => tr.textContent.replace(/\s+/g, ' ').trim()));
+console.log('simple log:', JSON.stringify(simp));
+ok(simp.length === 2 && (await page.$eval('.tbl.navlog.simple thead', (e) => e.textContent)).match(/MH.*MC.*Dist.*ETE.*Σ.*ใช้.*เหลือ/), 'simple flight log: MH, MC, dist, ETE, Σ, fuel used, remaining');
+ok(/เหลือที่ปลายทาง/.test(await page.$eval('.fuelsum', (e) => e.textContent)), 'fuel remaining at destination badge');
+await page.click('#detailToggle'); await sleep(500);
 const nav = await page.$$eval('.tbl.navlog tbody tr', (r) => r.map((tr) => [...tr.children].map((td) => td.textContent.trim())));
 console.log('navlog rows:', JSON.stringify(nav));
 ok(nav.length === 2, 'two legs in nav log');
@@ -37,7 +70,8 @@ ok(await page.$$eval('.dh', (d) => d.length) === 2, 'two doghouse boxes');
 const fuelTxt = await page.$eval('.tbl.fuel', (e) => e.textContent);
 ok(/Final reserve/.test(fuelTxt) && /Margin/.test(fuelTxt), 'fuel summary present');
 // terrain (online, Open-Meteo)
-await page.click('#terrBtn'); await sleep(8000);
+await page.$eval('#terrBtn', (b) => b.click());
+for (let i = 0; i < 70; i++) { await sleep(1000); const m = await page.$$eval('.tbl.navlog tbody tr', (r) => r.map((tr) => tr.children[2].textContent.trim())); if (m.every((x) => /^\d+$/.test(x))) break; }
 const msa = await page.$$eval('.tbl.navlog tbody tr', (r) => r.map((tr) => tr.children[2].textContent.trim()));
 console.log('MSA column:', msa);
 ok(msa.every((x) => /^\d+$/.test(x)), 'terrain MSA fetched for all legs');

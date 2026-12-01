@@ -6,7 +6,7 @@ import { magVar, fmtVar } from '../lib/magvar.ts';
 import { sunTimes, fmtUtc } from '../lib/sun.ts';
 import { getWx, ageLabel } from '../lib/weather.ts';
 import { tripStations } from '../lib/autoupdate.ts';
-import { cacheGet } from '../lib/db.ts';
+import { cacheGet, getLocal } from '../lib/db.ts';
 import { fmtHM, fmtClock, formatDMS } from '../lib/nav.ts';
 import { esc, bind, num, numOr, toast, $ } from '../ui.ts';
 
@@ -86,12 +86,18 @@ async function briefingHtml(fplText: string): Promise<string> {
   }
   const sun = trip.date && w.length ? [w[0], w[w.length - 1]].map((p) => { const s = sunTimes(trip.date, p.lat, p.lon); return `${esc(p.ident || p.name)}: SR ${fmtUtc(s.sunrise)} SS ${fmtUtc(s.sunset)} ECT ${fmtUtc(s.civilDusk)}`; }).join(' · ') : '';
   const n = trip.notes;
+  const u = esc(trip.fuelUnit);
+  const navTbl = (await getLocal<boolean>('navlog.detailed', false))
+    ? `<h3>Nav log</h3><table class="tbl navlog"><thead><tr><th>Leg</th><th>Alt</th><th>MSA</th><th>TC</th><th>W/V</th><th>MH</th><th>Var</th><th>Dist</th><th>GS</th><th>ETE</th><th>ETA</th><th>ATA</th><th>Fuel</th><th>Rem</th></tr></thead><tbody>
+    ${plan.legs.map((l) => `<tr><td>${esc(l.from.ident || l.from.name)}→${esc(l.to.ident || l.to.name)}</td><td>${numOr(l.alt)}</td><td>${numOr(l.minAlt)}</td><td>${headingStr(l.tc)}</td><td>${l.ws ? headingStr(l.wd) + '/' + l.ws : 'calm'}</td><td><b>${headingStr(l.mh)}</b></td><td>${fmtVar(l.varE)}</td><td>${l.dist.toFixed(1)}</td><td>${isFinite(l.gs) ? l.gs.toFixed(0) : '!'}</td><td>${fmtHM(l.eteH)}</td><td>${l.etaMin == null ? '' : fmtClock(l.etaMin)}${l.night ? ' N' : ''}</td><td>${esc(l.to.ata || '')}</td><td>${num(l.fuel, 1)}</td><td>${num(l.fuelRem, 1)}</td></tr>${l.toc ? `<tr><td colspan="14" class="small">TOC ${l.toc.dist.toFixed(1)} NM after ${esc(l.from.ident || '')}</td></tr>` : ''}${l.tod ? `<tr><td colspan="14" class="small">TOD ${(l.dist - l.tod.dist).toFixed(1)} NM before ${esc(l.to.ident || '')}</td></tr>` : ''}`).join('')}
+    </tbody></table>`
+    : `<h3>Flight log</h3><table class="tbl navlog simple"><thead><tr><th>From → To</th><th>MH</th><th>MC</th><th>Dist</th><th>ETE</th><th>Σ</th><th>ATA</th><th>Fuel (${u})</th><th>Rem</th></tr></thead><tbody>
+    ${plan.legs.map((l) => `<tr><td>${esc(l.from.ident || l.from.name)} → ${esc(l.to.ident || l.to.name)}${l.to.freq ? `<br><span class="small">${esc(l.to.freq)}</span>` : ''}</td><td class="big"><b>${headingStr(l.mh)}</b></td><td>${headingStr(l.mc)}</td><td>${l.dist.toFixed(1)}</td><td>${fmtHM(l.eteH)}</td><td>${fmtHM(l.cumH)}</td><td>${esc(l.to.ata || '')}</td><td>${num(l.fuel, 1)}</td><td><b>${num(l.fuelRem, 1)}</b></td></tr>`).join('')}
+    </tbody></table>`;
   return `<h1>BRIEFING PACK – ${esc(trip.name)}</h1>
     <p>${esc(trip.date)} · ${trip.flightRules} · ${esc(ac?.registration || '')} ${esc(ac?.type || '')} · ETD ${esc(trip.etdUtc || '____')}Z · พิมพ์เมื่อ ${new Date().toISOString().slice(0, 16).replace('T', ' ')}Z</p>
     <h3>ICAO FPL</h3><pre class="mono">${esc(fplText)}</pre>
-    <h3>Nav log</h3><table class="tbl navlog"><thead><tr><th>Leg</th><th>Alt</th><th>MSA</th><th>TC</th><th>W/V</th><th>MH</th><th>Var</th><th>Dist</th><th>GS</th><th>ETE</th><th>ETA</th><th>ATA</th><th>Fuel</th><th>Rem</th></tr></thead><tbody>
-    ${plan.legs.map((l) => `<tr><td>${esc(l.from.ident || l.from.name)}→${esc(l.to.ident || l.to.name)}</td><td>${numOr(l.alt)}</td><td>${numOr(l.minAlt)}</td><td>${headingStr(l.tc)}</td><td>${l.ws ? headingStr(l.wd) + '/' + l.ws : 'calm'}</td><td><b>${headingStr(l.mh)}</b></td><td>${fmtVar(l.varE)}</td><td>${l.dist.toFixed(1)}</td><td>${isFinite(l.gs) ? l.gs.toFixed(0) : '!'}</td><td>${fmtHM(l.eteH)}</td><td>${l.etaMin == null ? '' : fmtClock(l.etaMin)}${l.night ? ' N' : ''}</td><td>${esc(l.to.ata || '')}</td><td>${num(l.fuel, 1)}</td><td>${num(l.fuelRem, 1)}</td></tr>${l.toc ? `<tr><td colspan="14" class="small">TOC ${l.toc.dist.toFixed(1)} NM after ${esc(l.from.ident || '')}</td></tr>` : ''}${l.tod ? `<tr><td colspan="14" class="small">TOD ${(l.dist - l.tod.dist).toFixed(1)} NM before ${esc(l.to.ident || '')}</td></tr>` : ''}`).join('')}
-    </tbody></table>
+    ${navTbl}
     <p class="small">Total ${plan.totalDist.toFixed(1)} NM · ${fmtHM(plan.totalH)} · ${sun}</p>
     <h3>Fuel (${esc(trip.fuelUnit)})</h3><p>Taxi ${num(plan.fuel.taxi, 1)} · Trip ${num(plan.fuel.trip, 1)} · Contingency ${num(plan.fuel.contingency, 1)} · Alternate ${num(plan.fuel.alternate, 1)} · Final reserve ${num(plan.fuel.finalReserve, 1)} · Additional/Extra ${num(plan.fuel.additional + plan.fuel.extra, 1)} · <b>Required ${num(plan.fuel.required, 1)}</b> · On board ${num(plan.fuel.onBoard, 1)} · Margin ${num(plan.fuel.margin, 1)} · Endurance ${fmtHM(plan.fuel.enduranceH)}</p>
     ${wb}

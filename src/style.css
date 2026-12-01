@@ -136,3 +136,14 @@ tr.sub td { font-size: .78rem; color: var(--muted); background: color-mix(in srg
   body:not(.print-brief) #briefPack { display: none !important; }
   pre.raw, pre.fpl { background: none; border: 1px solid #999; }
 }
+
+/* v3: simple nav log, radial/DME, measure */
+.navlog.simple td, .navlog.simple th { text-align: center; }
+.navlog.simple td:first-child { text-align: left; }
+.navlog.simple .big { font-size: 1.15em; font-weight: 700; }
+.fuelsum { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.fuelsum .badge { padding: 4px 8px; border-radius: 6px; font-size: .85rem; }
+#map.measuring, #map.measuring .leaflet-interactive { cursor: crosshair !important; }
+.meas-lbl { background: rgba(0,0,0,.75); color: #ffea00; font: 600 11px/18px system-ui; text-align: center; border-radius: 4px; white-space: nowrap; }
+.tbl.meas td, .tbl.meas th { padding: 2px 5px; }
+.nowrap { white-space: nowrap; }

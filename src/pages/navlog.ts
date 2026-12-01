@@ -6,7 +6,9 @@ import { fmtHM, fmtClock, formatDMS } from '../lib/nav.ts';
 import { esc, bind, num, numOr, toast, $ } from '../ui.ts';
 import { windsAloft } from '../lib/weather.ts';
 import { sunTimes, fmtUtc } from '../lib/sun.ts';
-import { gcInterpolate } from '../lib/nav.ts';
+import { gcInterpolate, gcDistance } from '../lib/nav.ts';
+import { getLocal, setLocal } from '../lib/db.ts';
+import { loadNavaids, navaidFreq } from '../lib/airports.ts';
 
 export const needsTrip = true;
 
@@ -93,7 +95,33 @@ export function render(view: HTMLElement) {
     const plan = computePlan(trip, vmag, ac?.climb || null);
     const vpi = $('#vpInfo', view);
     vpi.textContent = trip.vprofile?.enabled ? (ac?.climb ? `Climb ${ac.climb.climbTas} kt / ${ac.climb.climbRoc} fpm / ${ac.climb.climbBurn} ต่อชม. · Descent ${ac.climb.descTas} kt / ${ac.climb.descRod} fpm / ${ac.climb.descBurn} ต่อชม. (จากโปรไฟล์เครื่องบิน – แก้ได้ที่หน้า W&B)` : '⚠ โปรไฟล์เครื่องบินยังไม่มีข้อมูล climb/descent – แก้ไขที่หน้า W&B') : '';
-    out.innerHTML = navTableHtml(plan) + sunHtml(plan) + fuelHtml(plan) + doghouseHtml(plan) + profileHtml(plan);
+    out.innerHTML = detailed
+      ? navTableHtml(plan) + sunHtml(plan) + fuelHtml(plan) + doghouseHtml(plan) + profileHtml(plan)
+      : simpleTableHtml(plan) + doghouseHtml(plan);
+  }
+  let detailed = false;
+  const wpFreq = (w: { kind?: string; freq?: string | null }) => (w.kind === 'navaid' && w.freq ? `<div class="small muted nowrap">${esc(w.freq)}</div>` : '');
+  const toggleHtml = () => `<label class="chk no-print"><input type="checkbox" id="detailToggle" ${detailed ? 'checked' : ''} /> แสดงแบบละเอียด (W/V, WCA, TH, Var, GS, ETA/ATA, MSA, สรุปน้ำมัน ICAO, profile)</label>`;
+
+  /** Simple flight log: direction, distance, time, fuel used, fuel remaining. */
+  function simpleTableHtml(p: PlanResult) {
+    const u = esc(trip.fuelUnit); const f = p.fuel; const ac = currentAircraft();
+    const atDest = f.onBoard - f.taxi - f.trip;
+    return `<div class="card print-block"><div class="print-only"><h2>FLIGHT LOG – ${esc(trip.name)}</h2><p>${esc(trip.date)} · ${esc(ac?.registration || '')} ${esc(ac?.type || '')} · TAS ${trip.tas} kt · ETD ${esc(trip.etdUtc || '____')}Z · Fuel ${num(f.onBoard, 1)} ${u}</p></div>
+    <div class="row between no-print"><h3>Flight log</h3>${toggleHtml()}</div>
+    <div class="scroll"><table class="tbl navlog simple"><thead><tr>
+      <th>From → To</th><th>MH</th><th>MC</th><th>Dist (NM)</th><th>ETE</th><th>Σ เวลา</th><th>น้ำมันที่ใช้ (${u})</th><th>เหลือ (${u})</th></tr></thead><tbody>
+      ${p.legs.map((l) => `<tr class="${l.fuelRem < 0 ? 'bad' : ''}">
+        <td><b>${esc(l.from.ident || l.from.name)}</b> → <b>${esc(l.to.ident || l.to.name)}</b>${wpFreq(l.to)}</td>
+        <td class="big"><b>${headingStr(l.mh)}°</b></td><td>${headingStr(l.mc)}°</td>
+        <td>${l.dist.toFixed(1)}</td><td>${fmtHM(l.eteH)}</td><td>${fmtHM(l.cumH)}</td>
+        <td>${num(l.fuel, 1)}</td><td class="${l.fuelRem < 0 ? 'err' : ''}"><b>${num(l.fuelRem, 1)}</b></td></tr>`).join('')}
+      </tbody><tfoot><tr><td><b>รวม</b></td><td></td><td></td><td><b>${p.totalDist.toFixed(1)}</b></td><td><b>${fmtHM(p.totalH)}</b></td><td></td><td><b>${num(f.trip, 1)}</b></td><td><b>${num(atDest, 1)}</b></td></tr></tfoot></table></div>
+      <div class="row fuelsum">
+        <span class="badge">น้ำมันบนเครื่อง ${num(f.onBoard, 1)} ${u}</span><span class="badge">ใช้ (taxi+trip) ${num(f.taxi + f.trip, 1)}</span>
+        <span class="badge ${atDest < f.finalReserve + f.contingency + f.alternate ? 'err' : 'ok'}">เหลือที่ปลายทาง ${num(atDest, 1)} (≈ ${fmtHM(trip.burn ? atDest / trip.burn : 0)})</span>
+        <span class="badge ${f.margin < 0 ? 'err' : 'ok'}">${f.margin < 0 ? '⚠ ไม่พอตามแผน ICAO (ขาด ' + num(-f.margin, 1) + ')' : '✓ พอตามแผน ICAO (+' + num(f.margin, 1) + ')'}</span></div>
+      <p class="muted small no-print">MH = Magnetic heading (แก้ลมแล้ว) · MC = Magnetic course · ETE ตาม GS ที่คำนวณจากลม · "เหลือ" = น้ำมันบนเครื่อง − taxi − ที่ใช้สะสม · เปิด "แบบละเอียด" เพื่อดูทุกคอลัมน์และสรุปน้ำมัน ICAO Annex 6</p></div>`;
   }
 
   function sunHtml(p: PlanResult) {
@@ -125,10 +153,10 @@ export function render(view: HTMLElement) {
     const u = esc(trip.fuelUnit);
     const ac = currentAircraft();
     return `<div class="card print-block"><div class="print-only"><h2>NAV LOG – ${esc(trip.name)}</h2><p>${esc(trip.date)} · ${trip.flightRules} · ${esc(ac?.registration || '')} ${esc(ac?.type || '')} · TAS ${trip.tas} kt · ETD ${esc(trip.etdUtc || '____')} UTC</p></div>
-    <h3 class="no-print">Nav Log</h3><div class="scroll"><table class="tbl navlog"><thead><tr>
+    <div class="row between no-print"><h3>Nav Log (ละเอียด)</h3>${toggleHtml()}</div><div class="scroll"><table class="tbl navlog"><thead><tr>
       <th>From → To</th><th>Alt</th><th>MSA*</th><th>TC</th><th>W/V</th><th>WCA</th><th>TH</th><th>Var</th><th>MH</th><th>Dist</th><th>Σ Dist</th><th>GS</th><th>ETE</th><th>Σ ETE</th><th>ETA (Z)</th><th>ATA</th><th>Fuel</th><th>Rem</th></tr></thead><tbody>
       ${p.legs.map((l) => `<tr class="${l.altWarning ? 'bad' : ''} ${l.windOk ? '' : 'bad'}">
-        <td class="nowrap"><b>${esc(l.from.ident || l.from.name)}</b> → <b>${esc(l.to.ident || l.to.name)}</b></td>
+        <td class="nowrap"><b>${esc(l.from.ident || l.from.name)}</b> → <b>${esc(l.to.ident || l.to.name)}</b>${wpFreq(l.to)}</td>
         <td>${numOr(l.alt)}</td><td title="Terrain max ${numOr(l.terrainFt)} ft">${numOr(l.minAlt)}</td>
         <td>${headingStr(l.tc)}</td><td>${l.ws ? headingStr(l.wd) + '/' + l.ws : 'calm'}</td>
         <td>${isFinite(l.wca) ? (l.wca >= 0 ? '+' : '') + l.wca.toFixed(0) : '!'}</td><td>${headingStr(l.th)}</td><td>${fmtVar(l.varE)}</td><td><b>${headingStr(l.mh)}</b></td>
@@ -170,12 +198,16 @@ export function render(view: HTMLElement) {
       <div class="dh"><div class="roof"><span>${esc(l.to.ident || l.to.name)}</span></div>
         <div class="body">
           <div class="mh"><small>MH</small>${headingStr(l.mh)}°</div>
-          <div class="cells">
+          <div class="cells">${!detailed ? `
+            <div><small>MC</small>${headingStr(l.mc)}</div><div><small>DIST</small>${l.dist.toFixed(0)}</div>
+            <div><small>ETE</small>${fmtHM(l.eteH)}</div><div><small>FUEL</small>${num(l.fuel, 1)}</div>
+            <div><small>REM</small>${num(l.fuelRem, 1)}</div><div><small>Σ</small>${fmtHM(l.cumH)}</div>
+          </div>` : `
             <div><small>TC</small>${headingStr(l.tc)}</div><div><small>MC</small>${headingStr(l.mc)}</div>
             <div><small>DIST</small>${l.dist.toFixed(0)}</div><div><small>ETE</small>${fmtHM(l.eteH)}</div>
             <div><small>GS</small>${isFinite(l.gs) ? l.gs.toFixed(0) : '!'}</div><div><small>ALT</small>${numOr(l.alt)}</div>
             <div><small>MSA</small>${numOr(l.minAlt)}</div><div><small>FUEL</small>${num(l.fuel, 1)}</div>
-          </div>
+          </div>`}
           <div class="from">จาก ${esc(l.from.ident || l.from.name)}${l.etaMin != null ? ' · ETA ' + fmtClock(l.etaMin) + 'Z' : ''}</div>
         </div></div>`).join('')}</div></div>`;
   }
@@ -183,6 +215,7 @@ export function render(view: HTMLElement) {
   $('#printBtn', view).addEventListener('click', () => window.print());
   $('#out', view).addEventListener('change', (e) => {
     const t = e.target as HTMLInputElement;
+    if (t.id === 'detailToggle') { detailed = t.checked; setLocal('navlog.detailed', detailed); refresh(); return; }
     if (t.dataset.ata) { trip.waypoints[+t.dataset.ata].ata = t.value.trim() || null; saveTrip(); }
   });
   $('#windBtn', view).addEventListener('click', async () => {
@@ -221,4 +254,14 @@ export function render(view: HTMLElement) {
   trip.waypoints.forEach((b, i) => { if (i && b.terrainKey && b.terrainKey !== legKey(trip.waypoints[i - 1], b, trip.terrain.corridorNm ?? 5)) { b.terrainFt = null; b.terrainProfile = null; } });
   void legMinAltitude;
   drawLegEdit(); refresh();
+  getLocal<boolean>('navlog.detailed', false).then((v) => { if (v !== detailed) { detailed = !!v; refresh(); } });
+  // upgrade stored navaid frequency strings (adds TACAN/DME channel) from the navaid database
+  if (trip.waypoints.some((w) => w.kind === 'navaid')) loadNavaids().then(({ list }) => {
+    let ch = false;
+    for (const w of trip.waypoints) if (w.kind === 'navaid') {
+      const n = list.find((x) => x.ident === w.ident && gcDistance(x, w) < 2);
+      if (n) { const f = navaidFreq(n); if (f && f !== w.freq) { w.freq = f; ch = true; } }
+    }
+    if (ch) { saveTrip(); refresh(); }
+  }).catch(() => {});
 }

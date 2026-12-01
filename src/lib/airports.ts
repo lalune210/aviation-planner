@@ -1,11 +1,12 @@
 import { getDataset, onDatasetChange } from './datasets.ts';
 import { gcDistance, gcInitialCourse } from './nav.ts';
+import { navaidChannel } from './tacan.ts';
 
 export interface Airport { ident: string; icao: string; iata: string; name: string; lat: number; lon: number; elev: number | null; country: string; type: string; city: string }
 export interface Runway { airport: string; length: number | null; width: number | null; surface: string; lighted: boolean; le: RwyEnd; he: RwyEnd; paved: boolean }
 export interface RwyEnd { ident: string; hdgTrue: number | null; displaced: number | null; elev: number | null }
 export interface Frequency { airport: string; type: string; desc: string; mhz: number | null }
-export interface Navaid { ident: string; name: string; type: string; khz: number | null; lat: number; lon: number; elev: number | null; country: string; magvar: number | null; airport: string }
+export interface Navaid { ident: string; name: string; type: string; khz: number | null; lat: number; lon: number; elev: number | null; country: string; magvar: number | null; airport: string; dmeChannel?: string | null }
 
 const TYPE_RANK: Record<string, number> = { L: 0, M: 1, S: 2, W: 3, H: 4 };
 export const TYPE_NAME: Record<string, string> = { L: 'Large', M: 'Medium', S: 'Small', W: 'Seaplane', H: 'Heliport' };
@@ -50,10 +51,16 @@ export function loadFrequencies() {
   return freqP;
 }
 export function loadNavaids() {
-  if (!navP) navP = getDataset('navaids').then((j) => ({ list: j.rows.map((r: any[]) => ({ ident: r[0], name: r[1], type: r[2], khz: r[3], lat: r[4], lon: r[5], elev: r[6], country: r[7], magvar: r[8], airport: r[9] })) }));
+  if (!navP) navP = getDataset('navaids').then((j) => ({ list: j.rows.map((r: any[]) => ({ ident: r[0], name: r[1], type: r[2], khz: r[3], lat: r[4], lon: r[5], elev: r[6], country: r[7], magvar: r[8], airport: r[9], dmeChannel: r[10] || null })) }));
   return navP;
 }
-export const navaidFreq = (n: Navaid) => (n.khz == null ? '' : /NDB/.test(n.type) ? `${n.khz} kHz` : `${(n.khz / 1000).toFixed(2)} MHz`);
+/** Display frequency + TACAN/DME channel: "116.90 MHz CH 116X", TACAN "CH 109X (116.20)", NDB "255 kHz". */
+export function navaidFreq(n: Navaid): string {
+  const ch = navaidChannel(n);
+  if (/^TACAN$/i.test(n.type)) return ch ? `CH ${ch}${n.khz ? ` (${(n.khz / 1000).toFixed(2)})` : ''}` : n.khz ? `${(n.khz / 1000).toFixed(2)} MHz` : '';
+  const f = n.khz == null ? '' : /NDB/.test(n.type) ? `${n.khz} kHz` : `${(n.khz / 1000).toFixed(2)} MHz`;
+  return [f, ch ? `CH ${ch}` : ''].filter(Boolean).join(' ');
+}
 
 export async function findAirport(code: string) { return (await loadAirports()).byCode.get(code.trim().toUpperCase()) || null; }
 export async function runwaysOf(ident: string) { return (await loadRunways()).get(ident) || []; }

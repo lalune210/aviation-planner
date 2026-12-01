@@ -183,3 +183,56 @@ test('AIRAC cycle numbering', () => {
   assert.equal(airacCycle(new Date('2027-01-21T00:00:00Z')).id, '2701');
   assert.equal(airacCycle(new Date('2020-12-31T00:00:00Z')).id, '2014'); // 2020 had 14 cycles
 });
+
+// ---------- v3: TACAN channels, radial/DME, FPL bearing-distance ----------
+import { vhfToChannel, channelToVhf, normalizeChannel, navaidChannel } from '../src/lib/tacan.ts';
+import { radialDmePoint, radialDmeOf, radialLabel, fplBearingDistance } from '../src/lib/radial.ts';
+import { routePoint } from '../src/lib/fpl.ts';
+
+test('TACAN/DME channel pairing (ICAO Annex 10 Vol I Table A)', () => {
+  assert.equal(vhfToChannel(108.0), '17X');
+  assert.equal(vhfToChannel(108.05), '17Y');
+  assert.equal(vhfToChannel(112.3), '70X');
+  assert.equal(vhfToChannel(117.95), '126Y');
+  assert.equal(vhfToChannel(112.25), '59Y');
+  assert.equal(vhfToChannel(116900), '116X'); // kHz input
+  assert.equal(vhfToChannel(117.7), '124X'); // BKK VOR-DME
+  assert.equal(vhfToChannel(107.9), null);
+  assert.equal(channelToVhf('17X'), 108.0);
+  assert.equal(channelToVhf('126Y'), 117.95);
+  assert.equal(channelToVhf('70X'), 112.3);
+  assert.equal(normalizeChannel('064X'), '64X');
+  assert.equal(navaidChannel({ type: 'TACAN', khz: 116200, dmeChannel: '109X' }), '109X');
+  assert.equal(navaidChannel({ type: 'VORTAC', khz: 113100, dmeChannel: '' }), '78X');
+  assert.equal(navaidChannel({ type: 'VOR', khz: 113100 }), null);
+  assert.equal(navaidChannel({ type: 'NDB', khz: 255 }), null);
+});
+
+test('radial/DME point – Aviation Formulary LAX 066° radial 100 NM = 34°37′N 116°33′W', () => {
+  const lax = { lat: 33 + 57 / 60, lon: -(118 + 24 / 60) };
+  const p = radialDmePoint(lax, 66, 100, 0, true);
+  assert.ok(Math.abs(p.lat - (34 + 37 / 60)) < 1 / 60, 'lat ' + p.lat);
+  assert.ok(Math.abs(p.lon - -(116 + 33 / 60)) < 1 / 60, 'lon ' + p.lon);
+  // the same point as a magnetic radial with 12°E variation: R054
+  const m = radialDmePoint(lax, 54, 100, 12);
+  assert.ok(gcDistance(p, m) < 0.01);
+  const back = radialDmeOf(lax, p, 12);
+  assert.ok(Math.abs(back.radial - 54) < 0.01 && Math.abs(back.radialTrue - 66) < 0.01 && Math.abs(back.dme - 100) < 0.01);
+  // along the equator: 090°T 60 NM ≈ 1° of longitude
+  const e = radialDmePoint({ lat: 0, lon: 100 }, 90, 60, 0, true);
+  assert.ok(Math.abs(e.lat) < 1e-9 && Math.abs(e.lon - 101) < 0.002);
+  // DME 0 = the station itself
+  assert.ok(gcDistance(radialDmePoint(lax, 123, 0, -5), lax) < 1e-6);
+});
+
+test('radial labels and ICAO Doc 4444 bearing/distance points', () => {
+  assert.equal(radialLabel('BKK', 45, 25), 'BKK R045/25');
+  assert.equal(radialLabel('BKK', 45, 25.5, true), 'BKK 045T/25.5');
+  assert.equal(radialLabel('BKK', 360, 5), 'BKK R360/5');
+  assert.equal(fplBearingDistance('BKK', 45, 25), 'BKK045025');
+  assert.equal(fplBearingDistance('DUB', 180, 40), 'DUB180040'); // Doc 4444 example
+  assert.equal(fplBearingDistance('VTBS', 45, 25), null);
+  assert.equal(fplBearingDistance('BKK', 45, 1200), null);
+  assert.equal(routePoint({ name: 'BKK R045/25', ident: 'BKK R045/25', lat: 14, lon: 100.8, kind: 'user', fpl: 'BKK045025' } as any), 'BKK045025');
+  assert.notEqual(routePoint({ name: 'X', ident: 'X', lat: 14, lon: 100.8, kind: 'user', fpl: 'bad one' } as any), 'bad one');
+});

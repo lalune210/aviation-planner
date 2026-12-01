@@ -64,14 +64,14 @@ export function reduceFrequencies(text: string): any[][] {
   const { rows, ix } = table(text);
   return rows.map((r) => [r[ix.airport_ident], r[ix.type], (r[ix.description] || '').slice(0, 40), numOrNull(r[ix.frequency_mhz])]);
 }
-export const NAVAID_FIELDS = ['ident', 'name', 'type', 'freq_khz', 'lat', 'lon', 'elev_ft', 'country', 'magvar', 'airport'];
+export const NAVAID_FIELDS = ['ident', 'name', 'type', 'freq_khz', 'lat', 'lon', 'elev_ft', 'country', 'magvar', 'airport', 'dme_channel'];
 export function reduceNavaids(text: string): any[][] {
   const { rows, ix } = table(text); const out: any[][] = [];
   for (const r of rows) {
     const lat = +r[ix.latitude_deg], lon = +r[ix.longitude_deg];
     if (!isFinite(lat) || !isFinite(lon) || !r[ix.ident]) continue;
     out.push([r[ix.ident], r[ix.name], r[ix.type], numOrNull(r[ix.frequency_khz]), n5(r[ix.latitude_deg]), n5(r[ix.longitude_deg]),
-      numOrNull(r[ix.elevation_ft]), r[ix.iso_country], numOrNull(r[ix.magnetic_variation_deg]), r[ix.associated_airport] || '']);
+      numOrNull(r[ix.elevation_ft]), r[ix.iso_country], numOrNull(r[ix.magnetic_variation_deg]), r[ix.associated_airport] || '', (r[ix.dme_channel] || '').trim()]);
   }
   return out;
 }

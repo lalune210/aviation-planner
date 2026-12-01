@@ -28,11 +28,36 @@ async function awc(path: string): Promise<{ data: any; source: string }> {
   } else errors.push('direct: CORS (skipped)');
   throw new Error(errors.join('; '));
 }
+// Weather snapshot built by the free GitHub Actions job (.github/workflows/weather.yml, every ~10 min):
+//  1) raw.githubusercontent.com/<owner>/<repo>/wx-data/latest.json  (updated without a Pages redeploy, CORS *, CDN max-age 300 s)
+//  2) ./wx/latest.json on the same origin (baked in at each Pages deploy; also cached by the service worker for offline)
+declare const __WX_RAW__: string;
+export function snapshotUrls(): string[] {
+  const urls: string[] = [];
+  let raw = typeof __WX_RAW__ === 'string' ? __WX_RAW__ : '';
+  if (!raw) { const m = location.hostname.match(/^([a-z0-9-]+)\.github\.io$/i); const repo = location.pathname.split('/').filter(Boolean)[0]; if (m && repo) raw = `https://raw.githubusercontent.com/${m[1]}/${repo}/wx-data/latest.json`; }
+  if (raw) urls.push(raw);
+  urls.push(new URL('wx/latest.json', document.baseURI).href);
+  return urls;
+}
+export interface SnapMeta { generated: string; url: string; stations: string[]; noData: string[]; checkedAt: number }
 let snapP: Promise<any> | null = null;
+/** Newest of the available snapshots (cache-busted; the SW serves wx/latest.json network-first). */
 async function snapshot(): Promise<any | null> {
-  if (!snapP) snapP = fetch(new URL('wx/latest.json', document.baseURI).href, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  if (!snapP) snapP = (async () => {
+    const bust = 't=' + Math.floor(Date.now() / 60000);
+    const got = await Promise.all(snapshotUrls().map((u) => fetch(u + (u.includes('?') ? '&' : '?') + bust, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((j) => (j ? { ...j, _url: u } : null)).catch(() => null)));
+    const best = got.filter((j) => j?.generated).sort((a, b) => Date.parse(b.generated) - Date.parse(a.generated))[0] || null;
+    if (best) {
+      const have = new Set((best.metars || []).map((m: any) => m.icaoId));
+      const meta: SnapMeta = { generated: best.generated, url: best._url, stations: best.stations || [], noData: (best.stations || []).filter((x: string) => !have.has(x)), checkedAt: Date.now() };
+      await cacheSet('wx', 'snap:meta', meta);
+    }
+    return best;
+  })();
   const s = await snapP; snapP = null; return s;
 }
+export const snapshotMeta = () => cacheGet<SnapMeta>('wx', 'snap:meta');
 
 export interface WxFetchResult { metars: number; tafs: number; source: string; errors: string[] }
 /** Refresh METAR+TAF for stations (ICAO codes). Respects a minimum interval per station unless force. */

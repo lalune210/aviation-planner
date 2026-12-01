@@ -11,7 +11,7 @@ const page = await ctx.newPage();
 await page.setViewport({ width: 1300, height: 900 });
 const errors = [], hits = {};
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
-page.on('pageerror', (e) => errors.push('pageerror: ' + e.message + ' @ ' + String(e.stack || '').split('\n').slice(1, 3).join(' | ')));
+page.on('pageerror', (e) => errors.push('pageerror: ' + e.message + ' @ ' + String(e.stack || '').split('\n').slice(1, 12).join(' | ')));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const ok = (cond, msg) => { console.log((cond ? 'PASS ' : 'FAIL ') + msg); if (!cond) process.exitCode = 1; };
 const txt = (sel) => page.$eval(sel, (e) => e.textContent.replace(/\s+/g, ' '));
@@ -101,6 +101,7 @@ await click('#showSig'); await sleep(1000);
 
 // ---------- nav log: TOC/TOD + winds + night
 await page.goto(APP + '#/navlog'); await sleep(800);
+if (!(await page.$('.tbl.navlog:not(.simple)'))) { await click('#detailToggle'); await sleep(400); }
 await setVal('[data-bind="etdUtc"]', '09:30'); await setVal('[data-bind="date"]', new Date().toISOString().slice(0, 10));
 await setVal('[data-bind="fuel.onBoard"]', '150');
 await page.type('#allAlt', '6500'); await click('#applyAll'); await sleep(300);

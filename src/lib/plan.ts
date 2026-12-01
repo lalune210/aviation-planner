@@ -5,6 +5,10 @@ export interface LegParams { alt?: number | null; wd?: number | null; ws?: numbe
 export interface Waypoint extends LegParams {
   id: string; name: string; ident?: string; lat: number; lon: number; elevFt?: number | null;
   kind: 'airport' | 'user' | 'navaid';
+  /** ICAO Item 15 designator override, e.g. bearing/distance point "BKK045025" */
+  fpl?: string | null;
+  /** radial/DME definition when created from a reference */
+  rd?: { ref: string; radial: number; dme: number; isTrue: boolean } | null;
   ata?: string | null; // actual time of arrival HH:MM UTC (flight log)
   freq?: string | null;
   // terrain for the leg ENDING at this waypoint

@@ -13,8 +13,6 @@
     "VTUK",
     "VTPP",
     "VTPM",
-    "VTBH",
-    "VTBK",
     "VTCN",
     "VTUI",
     "VTSB",
@@ -39,10 +37,7 @@
     "VTSK",
     "VTPH",
     "VTBP",
-    "VTCI",
     "VTPB",
-    "VTBL",
-    "VTBW",
     "VTSN",
     "VTCR"
   ],
@@ -51,5 +46,6 @@
     97,
     21,
     106
-  ]
+  ],
+  "_note": "VTBH/VTBK/VTBL/VTBW/VTCI removed (not ICAO ids known to NOAA). VTBP/VTCR/VTSH/VTSK/VTSN kept but currently send no METAR to NOAA."
 }

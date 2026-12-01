@@ -45,7 +45,7 @@ export function render(view: HTMLElement) {
     <p class="muted small">หมายเหตุความปลอดภัย: token ที่มีสิทธิ์ gist สามารถอ่าน/เขียน gist ทั้งหมดของบัญชี – ใช้บนอุปกรณ์ส่วนตัวเท่านั้น และเพิกถอนได้ที่ GitHub ทุกเมื่อ · ระบบรองรับการเพิ่มผู้ให้บริการอื่น (เช่น Supabase free tier) ในอนาคต</p>
   </div>
   <div class="card" id="dataStatus"><div class="row between"><h2>สถานะข้อมูล &amp; อัปเดตอัตโนมัติ</h2><button class="btn primary" id="updNow">⟳ อัปเดตข้อมูลทั้งหมดเดี๋ยวนี้</button></div>
-    <p class="small">เมื่อออนไลน์ แอปจะอัปเดตเองอัตโนมัติ (ตอนเปิดแอป, ตอนกลับมาออนไลน์ และทุก 5 นาทีขณะเปิดอยู่): อากาศทุก 15 นาที · ภูมิประเทศของ leg ที่ยังไม่มี · airspace ทุก 6 ชม. (ถ้ามี key) · ตรวจชุดข้อมูลสนามบินวันละครั้ง (HEAD Last-Modified) · ตรวจเวอร์ชันแอปทุกชั่วโมง – ใช้เฉพาะบริการฟรีและเคารพ rate limit</p>
+    <p class="small">เมื่อออนไลน์ แอปจะอัปเดตเองอัตโนมัติ (ตอนเปิดแอป, ตอนกลับมาออนไลน์ และทุก 5 นาทีขณะเปิดอยู่): อากาศทุก 10 นาที (snapshot ฟรีจาก GitHub Actions ทุก ~10 นาที) · ภูมิประเทศของ leg ที่ยังไม่มี · airspace ทุก 6 ชม. (ถ้ามี key) · ตรวจชุดข้อมูลสนามบินวันละครั้ง (HEAD Last-Modified) · ตรวจเวอร์ชันแอปทุกชั่วโมง – ใช้เฉพาะบริการฟรีและเคารพ rate limit</p>
     <div class="grid4">
       <label>ดาวน์โหลดข้อมูลสนามบินใหม่เมื่อเก่ากว่า (วัน)<input id="dsAge" type="number" min="1" /></label>
       <label class="chk"><input type="checkbox" id="autoTer" /> เติมข้อมูลภูมิประเทศอัตโนมัติ</label>

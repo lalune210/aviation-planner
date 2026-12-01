@@ -30,6 +30,7 @@ const clean = (s: string) => (s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 /** Designator for a route point: navaids by ident (2–3 letters), named 5-letter points kept, everything else as coordinates. */
 export function routePoint(w: Waypoint): string {
   const id = clean(w.ident || '');
+  if (w.fpl && /^([A-Z]{2,3}\d{6}|[A-Z]{5}|\d{4}[NS]\d{5}[EW])$/.test(w.fpl)) return w.fpl;
   if (w.kind === 'navaid' && /^[A-Z]{2,3}$/.test(id)) return id;
   if (w.kind === 'user' && /^[A-Z]{5}$/.test(id)) return id;
   return icaoCoord(w.lat, w.lon);

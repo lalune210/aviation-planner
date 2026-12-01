@@ -7,7 +7,9 @@ import { refreshSigmets } from '../lib/weather.ts';
 import { navState, type GpsFix } from '../lib/gps.ts';
 import { computePlan, headingStr } from '../lib/plan.ts';
 import { magVar } from '../lib/magvar.ts';
-import { fmtHM, fmtClock } from '../lib/nav.ts';
+import { fmtHM, fmtClock, gcInitialCourse, norm360 } from '../lib/nav.ts';
+import { radialDmePoint, radialDmeOf, radialLabel, fplBearingDistance, type RadialRef } from '../lib/radial.ts';
+import { fmtVar } from '../lib/magvar.ts';
 import { cacheGet, cacheSet } from '../lib/db.ts';
 import { parseLatLonPair, formatDMS, gcDistance, gcInterpolate, type LatLon } from '../lib/nav.ts';
 import { LAYERS, tileList, downloadTiles, deleteTiles, storageEstimate, MAX_TILES, type BBox } from '../lib/tiles.ts';
@@ -35,6 +37,23 @@ export function render(view: HTMLElement) {
         <label class="chk"><input type="checkbox" id="showAp" /> แสดงสนามบิน + VOR/NDB ในมุมมอง (ซูม ≥ 7)</label>
         <label class="chk"><input type="checkbox" id="showAs" /> แสดง Airspace (openAIP – ต้องใส่ key ในตั้งค่า, เก็บไว้ใช้ออฟไลน์)</label>
         <label class="chk"><input type="checkbox" id="showSig" /> แสดง SIGMET (aviationweather.gov)</label>
+      </div>
+      <div class="card" id="rdCard">
+        <h3>📐 จุดจาก Radial / DME</h3>
+        <p class="muted small">อ้างอิง: navaid (เช่น BKK), สนามบิน ICAO (VTBS), จุดในเส้นทาง (#2) หรือพิกัด · Radial = ทิศ "จาก" จุดอ้างอิง (magnetic ใช้ค่า variation ของสถานี/WMM)</p>
+        <div class="grid2">
+          <label>จุดอ้างอิง (Ref)<input id="rdRef" placeholder="BKK / VTBS / #2 / 13.7,100.6" data-upper autocomplete="off" /></label>
+          <label>Radial (°)<input id="rdRad" type="number" inputmode="decimal" min="0" max="360" placeholder="045" /></label>
+          <label>DME (NM)<input id="rdDme" type="number" inputmode="decimal" min="0" step="0.1" placeholder="25" /></label>
+          <label class="chk"><input type="checkbox" id="rdTrue" /> Radial เป็น True (°T)</label>
+        </div>
+        <div id="rdInfo" class="small muted"></div>
+        <div class="row"><button class="btn primary" id="rdAdd" disabled>+ เพิ่มจุดเข้าเส้นทาง</button><button class="btn" id="rdClr">ล้าง preview</button></div>
+        <label>แสดง Radial/DME ของทุกจุดเทียบกับ<input id="rdShow" placeholder="เช่น BKK (ว่าง = ไม่แสดง)" data-upper autocomplete="off" /></label>
+      </div>
+      <div class="card" id="measCard">
+        <div class="row between"><h3>📏 วัดระยะ / ทิศทาง</h3><div class="row"><button class="btn" id="measBtn">เริ่มวัด</button><button class="btn" id="measUndo">↶</button><button class="btn danger" id="measClr">ล้าง</button></div></div>
+        <div id="measInfo" class="small muted">กด "เริ่มวัด" แล้วคลิกบนแผนที่ทีละจุด (ใช้ได้ออฟไลน์) · ระยะ great-circle, ทิศ True และ Magnetic (WMM)</div>
       </div>
       <div class="card" id="gpsCard">
         <div class="row between"><h3>📡 GPS สด (ใช้ได้ออฟไลน์)</h3><div class="row"><label class="chk"><input type="checkbox" id="gpsFollow" checked /> ตามตำแหน่ง</label><button class="btn primary" id="gpsBtn">เริ่ม GPS</button></div></div>
@@ -69,6 +88,7 @@ export function render(view: HTMLElement) {
   </div>`;
 
   // ---------- map ----------
+  let gone = false; // set by cleanup: async work must not touch the removed map
   const map = L.map($('#map', view), { zoomControl: true, worldCopyJump: true }).setView([13.7, 100.75], 6);
   const base: Record<string, L.TileLayer> = {};
   for (const l of LAYERS) base[l.name] = L.tileLayer(l.url, { maxZoom: l.maxZoom, attribution: l.attribution, subdomains: l.subdomains || 'abc', crossOrigin: true } as any);
@@ -113,14 +133,17 @@ export function render(view: HTMLElement) {
     const el = $('#wpList', view);
     if (!wps.length) { el.innerHTML = `<p class="muted">ยังไม่มีจุด – เพิ่มสนามบินต้นทางก่อน</p>`; return; }
     let total = 0;
-    el.innerHTML = `<table class="tbl compact"><thead><tr><th>#</th><th>จุด</th><th>พิกัด</th><th>NM</th><th></th></tr></thead><tbody>` + wps.map((w, i) => {
+    const R = showRef;
+    el.innerHTML = `<table class="tbl compact"><thead><tr><th>#</th><th>จุด</th><th>พิกัด</th>${R ? `<th title="Radial (°M) / DME จาก ${esc(R.ident)}">${esc(R.ident)} R/DME</th>` : ''}<th>NM</th><th></th></tr></thead><tbody>` + wps.map((w, i) => {
       const d = i ? gcDistance(wps[i - 1], w) : 0; total += d;
+      const rd = R ? radialDmeOf(R, w, R.varE) : null;
       return `<tr><td>${i + 1}</td>
         <td><input class="wpname" data-i="${i}" value="${esc(w.ident || w.name)}" title="${esc(w.name)}" /><div class="muted small">${esc(w.ident ? w.name : '')}${w.elevFt != null ? ' · ' + w.elevFt + ' ft' : ''}</div></td>
-        <td class="small mono">${formatDMS(w.lat, 'lat')}<br>${formatDMS(w.lon, 'lon')}</td>
+        <td class="small mono">${formatDMS(w.lat, 'lat')}<br>${formatDMS(w.lon, 'lon')}${w.kind === 'navaid' && w.freq ? `<br><span class="muted">${esc(w.freq)}</span>` : ''}</td>
+        ${rd ? `<td class="mono small nowrap">${rd.dme < 0.05 ? '—' : `R${String((Math.round(rd.radial) % 360) || 360).padStart(3, "0")} / ${rd.dme.toFixed(1)}`}</td>` : ''}
         <td>${i ? d.toFixed(1) : ''}</td>
         <td class="nowrap"><button class="btn xs" data-up="${i}" title="ขึ้น">↑</button><button class="btn xs" data-down="${i}" title="ลง">↓</button><button class="btn xs danger" data-rm="${i}" title="ลบ">✕</button></td></tr>`;
-    }).join('') + `</tbody><tfoot><tr><td></td><td colspan="2"><b>รวม</b></td><td><b>${total.toFixed(1)}</b></td><td></td></tr></tfoot></table>`;
+    }).join('') + `</tbody><tfoot><tr><td></td><td colspan="${R ? 3 : 2}"><b>รวม</b></td><td><b>${total.toFixed(1)}</b></td><td></td></tr></tfoot></table>`;
     const altInfo = $('#altInfo', view);
     if (trip.fuel.alternateLat != null && wps.length) altInfo.textContent = `ระยะจากปลายทางถึง ${trip.fuel.alternateIdent}: ${(trip.fuel.alternateNm || 0).toFixed(1)} NM`;
     else altInfo.textContent = '';
@@ -180,6 +203,7 @@ export function render(view: HTMLElement) {
   $('#llAdd', view).addEventListener('click', addLL);
 
   map.on('click', (e: L.LeafletMouseEvent) => {
+    if (measuring) { meas.push({ lat: e.latlng.lat, lon: L.Util.wrapNum(e.latlng.lng, [-180, 180], true) as number }); drawMeasure(); return; }
     if (!$<HTMLInputElement>('#clickAdd', view).checked) return;
     const n = `WP${trip.waypoints.length + 1}`;
     addWaypoint({ name: n, ident: n, lat: +e.latlng.lat.toFixed(6), lon: +L.Util.wrapNum(e.latlng.lng, [-180, 180], true).toFixed(6), kind: 'user' });
@@ -187,9 +211,11 @@ export function render(view: HTMLElement) {
 
   // ---------- airports in view ----------
   async function drawAirports() {
+    if (gone) return;
     apLayer.clearLayers();
     if (!$<HTMLInputElement>('#showAp', view).checked || map.getZoom() < 7) return;
     const { list } = await loadAirports();
+    if (gone) return;
     const b = map.getBounds();
     const types = map.getZoom() >= 9 ? 'LMSWH' : 'LM';
     let n = 0;
@@ -201,6 +227,7 @@ export function render(view: HTMLElement) {
     }
     if (map.getZoom() >= 8) {
       const { list: navs } = await loadNavaids();
+      if (gone) return;
       for (const nv of navs) {
         if (!b.contains([nv.lat, nv.lon])) continue;
         const m = L.circleMarker([nv.lat, nv.lon], { radius: 5, color: /NDB/.test(nv.type) ? '#c9a000' : '#00c8a0', weight: 2, fillOpacity: 0.2 }).addTo(apLayer);
@@ -220,6 +247,106 @@ export function render(view: HTMLElement) {
       if (n) addWaypoint(fromNavaid(n)); map.closePopup();
     });
   });
+
+  // ---------- radial / DME ----------
+  let showRef: RadialRef | null = null;
+  const rdLayer = L.layerGroup().addTo(map);
+  async function resolveRef(q: string): Promise<RadialRef | null> {
+    q = q.trim().toUpperCase(); if (!q) return null;
+    const wps = trip.waypoints;
+    const wmm = (p: LatLon) => magVar(p, trip.date ? new Date(trip.date + 'T12:00:00Z') : new Date());
+    const m = q.match(/^#(\d+)$/);
+    if (m) { const w = wps[+m[1] - 1]; return w ? { lat: w.lat, lon: w.lon, ident: w.ident || w.name, kind: 'waypoint', varE: wmm(w), varSource: 'wmm' } : null; }
+    const ll = parseLatLonPair(q);
+    if (ll && /\d/.test(q) && /[\s,]/.test(q)) return { ...ll, ident: `${ll.lat.toFixed(3)},${ll.lon.toFixed(3)}`, kind: 'latlon', varE: wmm(ll), varSource: 'wmm' };
+    const near = wps[0] || { lat: map.getCenter().lat, lon: map.getCenter().lng };
+    const navs = (await loadNavaids()).list.filter((n) => n.ident === q).sort((a, b) => gcDistance(a, near) - gcDistance(b, near));
+    // prefer the VOR/VORTAC/VOR-DME over a co-located NDB/TACAN with the same ident
+    const nv = navs.find((n) => /VOR/.test(n.type) && gcDistance(n, navs[0]) < 30) || navs[0];
+    const ap = await findAirport(q);
+    const wp = wps.find((w) => (w.ident || w.name).toUpperCase() === q);
+    const asNav = (n: Navaid): RadialRef => ({ lat: n.lat, lon: n.lon, ident: n.ident, kind: 'navaid', varE: n.magvar ?? wmm(n), varSource: n.magvar != null ? 'station' : 'wmm' });
+    const asAp = (a: Airport): RadialRef => ({ lat: a.lat, lon: a.lon, ident: a.icao || a.ident, kind: 'airport', varE: wmm(a), varSource: 'wmm' });
+    if (q.length <= 3 && nv) return asNav(nv);
+    if (ap) return asAp(ap);
+    if (nv) return asNav(nv);
+    if (wp) return { lat: wp.lat, lon: wp.lon, ident: wp.ident || wp.name, kind: 'waypoint', varE: wmm(wp), varSource: 'wmm' };
+    return null;
+  }
+  let rdPoint: { p: LatLon; ref: RadialRef; radial: number; dme: number; isTrue: boolean } | null = null;
+  async function rdPreview() {
+    if (gone) return;
+    rdLayer.clearLayers(); rdPoint = null;
+    const info = $('#rdInfo', view), add = $<HTMLButtonElement>('#rdAdd', view);
+    add.disabled = true;
+    const q = $<HTMLInputElement>('#rdRef', view).value, rv = $<HTMLInputElement>('#rdRad', view).value, dv = $<HTMLInputElement>('#rdDme', view).value;
+    if (!q.trim()) { info.textContent = ''; return; }
+    const ref = await resolveRef(q);
+    if (gone) return;
+    if (!ref) { info.innerHTML = '<span class="err">ไม่พบจุดอ้างอิง</span>'; return; }
+    const isTrue = $<HTMLInputElement>('#rdTrue', view).checked;
+    const refTxt = `Ref <b>${esc(ref.ident)}</b> (${ref.kind}) ${formatDMS(ref.lat, 'lat')} ${formatDMS(ref.lon, 'lon')} · Var ${fmtVar(ref.varE)} (${ref.varSource === 'station' ? 'ของสถานี' : 'WMM'})`;
+    L.circleMarker([ref.lat, ref.lon], { radius: 6, color: '#00e5ff', weight: 2 }).bindTooltip(ref.ident).addTo(rdLayer);
+    if (rv === '' || dv === '' || !isFinite(+rv) || !isFinite(+dv) || +dv < 0) { info.innerHTML = refTxt; return; }
+    const radial = norm360(+rv), dme = +dv;
+    const p = radialDmePoint(ref, radial, dme, ref.varE, isTrue);
+    rdPoint = { p, ref, radial, dme, isTrue };
+    const trueBrg = isTrue ? radial : norm360(radial + ref.varE);
+    info.innerHTML = `${refTxt}<br>→ <b>${esc(radialLabel(ref.ident, radial, dme, isTrue))}</b> = ${formatDMS(p.lat, 'lat')} ${formatDMS(p.lon, 'lon')} (${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}) · ${isTrue ? '' : `True ${trueBrg.toFixed(0)}° · `}`;
+    L.polyline([[ref.lat, ref.lon], [p.lat, p.lon]], { color: '#00e5ff', weight: 2, dashArray: '5 5' }).addTo(rdLayer);
+    L.circleMarker([p.lat, p.lon], { radius: 7, color: '#fff', fillColor: '#00e5ff', fillOpacity: 0.9, weight: 2 }).bindTooltip(radialLabel(ref.ident, radial, dme, isTrue), { permanent: true, direction: 'right' }).addTo(rdLayer);
+    map.fitBounds(L.latLngBounds([[ref.lat, ref.lon], [p.lat, p.lon]]).pad(0.4), { maxZoom: 10, animate: false });
+    add.disabled = false;
+  }
+  let rdTimer: any;
+  ['#rdRef', '#rdRad', '#rdDme', '#rdTrue'].forEach((id) => $(id, view).addEventListener(id === '#rdTrue' ? 'change' : 'input', () => { clearTimeout(rdTimer); rdTimer = setTimeout(rdPreview, 250); }));
+  $('#rdClr', view).addEventListener('click', () => { rdLayer.clearLayers(); rdPoint = null; $<HTMLButtonElement>('#rdAdd', view).disabled = true; $('#rdInfo', view).textContent = ''; });
+  $('#rdAdd', view).addEventListener('click', () => {
+    if (!rdPoint) return;
+    const { p, ref, radial, dme, isTrue } = rdPoint;
+    const label = radialLabel(ref.ident, radial, dme, isTrue);
+    const radialMag = isTrue ? norm360(radial - ref.varE) : radial;
+    addWaypoint({ name: label, ident: label, lat: +p.lat.toFixed(6), lon: +p.lon.toFixed(6), kind: 'user',
+      fpl: ref.kind === 'navaid' ? fplBearingDistance(ref.ident, radialMag, dme) : null, rd: { ref: ref.ident, radial, dme, isTrue } });
+    rdLayer.clearLayers(); rdPoint = null; $<HTMLButtonElement>('#rdAdd', view).disabled = true;
+  });
+  const rdShow = $<HTMLInputElement>('#rdShow', view);
+  getLocal<string>('route.rdShow', '').then(async (v) => { rdShow.value = v; showRef = await resolveRef(v); drawList(); });
+  rdShow.addEventListener('change', async () => { setLocal('route.rdShow', rdShow.value.trim().toUpperCase()); showRef = await resolveRef(rdShow.value); if (rdShow.value.trim() && !showRef) toast('ไม่พบจุดอ้างอิง', 'err'); drawList(); });
+
+  // ---------- measure tool ----------
+  let measuring = false; const meas: LatLon[] = [];
+  const measLayer = L.layerGroup().addTo(map);
+  function drawMeasure() {
+    measLayer.clearLayers();
+    const info = $('#measInfo', view);
+    meas.forEach((p, i) => L.circleMarker([p.lat, p.lon], { radius: 5, color: '#ffea00', weight: 2, fillOpacity: 1 }).bindTooltip(String(i + 1)).addTo(measLayer));
+    if (meas.length < 2) { info.innerHTML = measuring ? (meas.length ? 'คลิกจุดถัดไป…' : 'คลิกจุดแรกบนแผนที่…') : 'กด "เริ่มวัด" แล้วคลิกบนแผนที่ทีละจุด (ใช้ได้ออฟไลน์)'; return; }
+    let tot = 0; const rows: string[] = [];
+    for (let i = 1; i < meas.length; i++) {
+      const a = meas[i - 1], b = meas[i];
+      const d = gcDistance(a, b), t = gcInitialCourse(a, b), v = magVar(a), mg = norm360(t - v);
+      tot += d;
+      const line: [number, number][] = []; for (let k = 0; k <= 16; k++) { const q = gcInterpolate(a, b, k / 16); line.push([q.lat, q.lon]); }
+      L.polyline(line, { color: '#ffea00', weight: 3, dashArray: '6 4' }).addTo(measLayer);
+      const mid = gcInterpolate(a, b, 0.5);
+      L.marker([mid.lat, mid.lon], { icon: L.divIcon({ className: 'meas-lbl', html: `${d.toFixed(1)} NM · ${headingStr(mg)}°M`, iconSize: [120, 18], iconAnchor: [60, 9] }), interactive: false }).addTo(measLayer);
+      rows.push(`<tr><td>${i}→${i + 1}</td><td>${headingStr(t)}°T</td><td><b>${headingStr(mg)}°M</b></td><td>${d.toFixed(1)}</td><td>${(d * 1.852).toFixed(1)}</td><td>${tot.toFixed(1)}</td></tr>`);
+    }
+    const tas = trip.tas || 0;
+    info.innerHTML = `<table class="tbl compact meas"><thead><tr><th>ช่วง</th><th>True</th><th>Mag</th><th>NM</th><th>km</th><th>Σ NM</th></tr></thead><tbody>${rows.join('')}</tbody>
+      <tfoot><tr><td colspan="3"><b>รวม</b></td><td><b>${tot.toFixed(1)}</b></td><td><b>${(tot * 1.852).toFixed(1)}</b></td><td>${tas ? 'ETE @' + tas + 'kt ' + fmtHM(tot / tas) : ''}</td></tr></tfoot></table>
+      <p class="muted">ทิศเป็น initial great-circle course ของแต่ละช่วง · Mag = True − Var (WMM ที่จุดเริ่มช่วง)</p>`;
+  }
+  $('#measBtn', view).addEventListener('click', () => {
+    measuring = !measuring;
+    $('#measBtn', view).textContent = measuring ? 'หยุดวัด' : 'เริ่มวัด';
+    $('#measBtn', view).classList.toggle('primary', measuring);
+    $('#map', view).classList.toggle('measuring', measuring);
+    drawMeasure();
+  });
+  $('#measUndo', view).addEventListener('click', () => { meas.pop(); drawMeasure(); });
+  $('#measClr', view).addEventListener('click', () => { meas.length = 0; drawMeasure(); });
 
   // ---------- list actions ----------
   $('#wpList', view).addEventListener('click', (e) => {
@@ -322,6 +449,7 @@ export function render(view: HTMLElement) {
   const asLayer = L.layerGroup().addTo(map), sigLayer = L.layerGroup().addTo(map);
   let asTimer: any = null;
   async function drawAirspace() {
+    if (gone) return;
     asLayer.clearLayers();
     if (!$<HTMLInputElement>('#showAs', view).checked) return;
     if (map.getZoom() < 6) return toast('ซูมเข้า (≥6) เพื่อแสดง airspace', 'info', 2000);
@@ -329,9 +457,10 @@ export function render(view: HTMLElement) {
     // free-tier friendly: zoomed out -> cached cells only (route corridor is prefetched by auto-update); zoomed in -> fetch up to 4 new cells
     const w = trip.waypoints;
     const corridor = w.length ? await loadAirspaces({ south: Math.min(...w.map((p) => p.lat)) - 0.5, north: Math.max(...w.map((p) => p.lat)) + 0.5, west: Math.min(...w.map((p) => p.lon)) - 0.5, east: Math.max(...w.map((p) => p.lon)) + 0.5 }, { maxFetch: 12 }) : null;
+    if (gone) return;
     const r = await loadAirspaces({ south: b.getSouth(), west: b.getWest(), north: b.getNorth(), east: b.getEast() }, { noFetch: map.getZoom() < 8, maxFetch: 4 });
     if (corridor) { const seen = new Set(r.items.map((a) => a.id)); r.items.push(...corridor.items.filter((a) => !seen.has(a.id))); r.errors.push(...corridor.errors); }
-    if (!$('#showAs', view)) return;
+    if (gone || !$('#showAs', view)) return;
     if (!r.hasKey && !r.items.length) toast('ยังไม่มี openAIP API key (ฟรี) – ใส่ได้ที่หน้าตั้งค่า', 'info', 5000);
     if (r.errors.length) toast('openAIP: ' + r.errors[0], 'err');
     for (const a of r.items) {
@@ -343,12 +472,14 @@ export function render(view: HTMLElement) {
     }
   }
   $('#showAs', view).addEventListener('change', () => { setLocal('map.showAs', $<HTMLInputElement>('#showAs', view).checked); drawAirspace(); });
-  map.on('moveend', () => { clearTimeout(asTimer); asTimer = setTimeout(() => { if ($<HTMLInputElement>('#showAs', view).checked) drawAirspace(); }, 600); });
+  map.on('moveend', () => { clearTimeout(asTimer); asTimer = setTimeout(() => { if (!gone && $<HTMLInputElement>('#showAs', view).checked) drawAirspace(); }, 600); });
   getLocal('map.showAs', false).then(async (v: boolean) => { if (v && (await openAipKey())) { $<HTMLInputElement>('#showAs', view).checked = true; drawAirspace(); } });
   async function drawSigmets() {
+    if (gone) return;
     sigLayer.clearLayers();
     if (!$<HTMLInputElement>('#showSig', view).checked) return;
     const items = await refreshSigmets();
+    if (gone) return;
     const now = Date.now();
     for (const s of items) if (s.coords.length > 2 && s.to > now)
       L.polygon(s.coords.map((c) => [c.lat, c.lon] as [number, number]), { color: '#ff4040', weight: 2, dashArray: '4 4', fillOpacity: 0.12 })
@@ -406,5 +537,5 @@ export function render(view: HTMLElement) {
 
   drawRoute(true); drawList(); estimate();
   setTimeout(() => map.invalidateSize(), 100);
-  return () => { abort?.abort(); if (watchId != null) navigator.geolocation.clearWatch(watchId); map.remove(); };
+  return () => { gone = true; clearTimeout(rdTimer); clearTimeout(asTimer); map.stop(); abort?.abort(); if (watchId != null) navigator.geolocation.clearWatch(watchId); map.remove(); };
 }
