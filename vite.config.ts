@@ -1,8 +1,8 @@
 import { defineConfig } from 'vite';
 export default defineConfig({
   base: './',
-  // GitHub Actions sets GITHUB_REPOSITORY=owner/repo -> weather snapshot on the wx-data branch (raw.githubusercontent.com)
-  define: { __WX_RAW__: JSON.stringify(process.env.GITHUB_REPOSITORY ? `https://raw.githubusercontent.com/${process.env.GITHUB_REPOSITORY}/wx-data/latest.json` : (process.env.WX_RAW_URL || '')) },
+  // GitHub Actions sets GITHUB_REPOSITORY=owner/repo -> weather snapshot on its wx-data branch (via api.github.com)
+  define: { __WX_REPO__: JSON.stringify(process.env.GITHUB_REPOSITORY || process.env.WX_REPO || '') },
   build: { outDir: 'dist', emptyOutDir: true, chunkSizeWarningLimit: 1200 },
   server: { host: true }
 });

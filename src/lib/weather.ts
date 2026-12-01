@@ -28,34 +28,41 @@ async function awc(path: string): Promise<{ data: any; source: string }> {
   } else errors.push('direct: CORS (skipped)');
   throw new Error(errors.join('; '));
 }
-// Weather snapshot built by the free GitHub Actions job (.github/workflows/weather.yml, every ~10 min):
-//  1) raw.githubusercontent.com/<owner>/<repo>/wx-data/latest.json  (updated without a Pages redeploy, CORS *, CDN max-age 300 s)
-//  2) ./wx/latest.json on the same origin (baked in at each Pages deploy; also cached by the service worker for offline)
-declare const __WX_RAW__: string;
-export function snapshotUrls(): string[] {
-  const urls: string[] = [];
-  let raw = typeof __WX_RAW__ === 'string' ? __WX_RAW__ : '';
-  if (!raw) { const m = location.hostname.match(/^([a-z0-9-]+)\.github\.io$/i); const repo = location.pathname.split('/').filter(Boolean)[0]; if (m && repo) raw = `https://raw.githubusercontent.com/${m[1]}/${repo}/wx-data/latest.json`; }
-  if (raw) urls.push(raw);
-  urls.push(new URL('wx/latest.json', document.baseURI).href);
-  return urls;
+// Weather snapshot built by the free GitHub Actions job (.github/workflows/weather.yml, every ~10 min), "wx-data" branch:
+//  1) raw.githubusercontent.com (CDN, CORS *, no rate limit, cached ≤5 min)
+//  2) if that fails: the same file via the GitHub REST API (CORS, free; 60 unauthenticated req/h per IP)
+//  3) ./wx/latest.json on the same origin (baked in at each Pages deploy; cached by the service worker for offline)
+declare const __WX_REPO__: string;
+type Src = { url: string; headers?: Record<string, string> };
+export function snapshotSources(): { primary: Src[]; fallback: Src[] } {
+  let repo = typeof __WX_REPO__ === 'string' ? __WX_REPO__ : '';
+  if (!repo) { const m = location.hostname.match(/^([a-z0-9-]+)\.github\.io$/i); const r = location.pathname.split('/').filter(Boolean)[0]; if (m && r) repo = `${m[1]}/${r}`; }
+  const local = { url: new URL('wx/latest.json', document.baseURI).href };
+  if (!repo) return { primary: [local], fallback: [] };
+  return { primary: [{ url: `https://raw.githubusercontent.com/${repo}/wx-data/latest.json` }, local],
+    fallback: [{ url: `https://api.github.com/repos/${repo}/contents/latest.json?ref=wx-data`, headers: { Accept: 'application/vnd.github.raw+json' } }] };
 }
 export interface SnapMeta { generated: string; url: string; stations: string[]; noData: string[]; checkedAt: number }
-let snapP: Promise<any> | null = null;
-/** Newest of the available snapshots (cache-busted; the SW serves wx/latest.json network-first). */
+let snapP: Promise<any> | null = null; let snapAt = 0;
+/** Newest of the available snapshots (memoised for 60 s; the SW serves wx/latest.json network-first). */
 async function snapshot(): Promise<any | null> {
-  if (!snapP) snapP = (async () => {
+  if (snapP && Date.now() - snapAt < 60000) return snapP;
+  snapAt = Date.now();
+  snapP = (async () => {
     const bust = 't=' + Math.floor(Date.now() / 60000);
-    const got = await Promise.all(snapshotUrls().map((u) => fetch(u + (u.includes('?') ? '&' : '?') + bust, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((j) => (j ? { ...j, _url: u } : null)).catch(() => null)));
-    const best = got.filter((j) => j?.generated).sort((a, b) => Date.parse(b.generated) - Date.parse(a.generated))[0] || null;
+    const get = ({ url, headers }: Src) => fetch(url + (url.includes('?') ? '&' : '?') + bust, { cache: 'no-store', headers }).then((r) => (r.ok ? r.json() : null)).then((j) => (j?.generated ? { ...j, _url: url } : null)).catch(() => null);
+    const { primary, fallback } = snapshotSources();
+    const got = await Promise.all(primary.map(get));
+    if (fallback.length && !got[0]) got.push(...(await Promise.all(fallback.map(get))));
+    const best = got.filter(Boolean).sort((a, b) => Date.parse(b.generated) - Date.parse(a.generated))[0] || null;
     if (best) {
       const have = new Set((best.metars || []).map((m: any) => m.icaoId));
       const meta: SnapMeta = { generated: best.generated, url: best._url, stations: best.stations || [], noData: (best.stations || []).filter((x: string) => !have.has(x)), checkedAt: Date.now() };
       await cacheSet('wx', 'snap:meta', meta);
-    }
+    } else snapAt = 0; // nothing reachable: allow an immediate retry
     return best;
   })();
-  const s = await snapP; snapP = null; return s;
+  return snapP;
 }
 export const snapshotMeta = () => cacheGet<SnapMeta>('wx', 'snap:meta');
 
