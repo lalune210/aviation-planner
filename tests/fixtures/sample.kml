@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2">
+  <Document>
+    <name>Training trip</name>
+    <Folder>
+      <name>Waypoints</name>
+      <Placemark><name> vtbs </name><Point><coordinates>100.7470,13.6811,0</coordinates></Point></Placemark>
+      <Placemark><name>VTBD - Don Mueang</name><Point><coordinates>100.70,13.80,0</coordinates></Point></Placemark>
+      <Placemark><name>Ayutthaya VRP</name><description><![CDATA[<b>VRP</b> 1500 ft]]></description><Point><altitudeMode>absolute</altitudeMode><coordinates>100.5683,14.3532,457.2</coordinates></Point></Placemark>
+      <Placemark><name>BKK VOR</name><Point><coordinates>100.597,13.894,0</coordinates></Point></Placemark>
+      <Placemark><name>VTCC Chiang Mai</name><Point><coordinates>98.90,18.70,0</coordinates></Point></Placemark>
+    </Folder>
+    <Folder><name>Lines</name>
+      <Placemark><name>Leg A</name><LineString><coordinates>
+        100.7470,13.6811,0 101.0,14.5,0
+        101.5,15.0,0
+      </coordinates></LineString></Placemark>
+      <Placemark><name>Multi</name><MultiGeometry>
+        <Point><coordinates>102.0,15.5</coordinates></Point>
+        <LineString><coordinates>102.0,15.5 102.5,16.0</coordinates></LineString>
+      </MultiGeometry></Placemark>
+      <Placemark><name>Track</name><gx:Track><altitudeMode>absolute</altitudeMode><when>2026-12-01T00:00:00Z</when><when>2026-12-01T00:10:00Z</when>
+        <gx:coord>103.0 16.0 1524</gx:coord><gx:coord>103.5 16.5 1524</gx:coord></gx:Track></Placemark>
+    </Folder>
+    <Placemark><name>Training area 1</name><Polygon><outerBoundaryIs><LinearRing><coordinates>100,14 100.5,14 100.5,14.5 100,14.5 100,14</coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark>
+  </Document>
+</kml>

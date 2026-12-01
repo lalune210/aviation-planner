@@ -147,3 +147,5 @@ tr.sub td { font-size: .78rem; color: var(--muted); background: color-mix(in srg
 .meas-lbl { background: rgba(0,0,0,.75); color: #ffea00; font: 600 11px/18px system-ui; text-align: center; border-radius: 4px; white-space: nowrap; }
 .tbl.meas td, .tbl.meas th { padding: 2px 5px; }
 .nowrap { white-space: nowrap; }
+.row.wrap { flex-wrap: wrap; }
+.kmlprev td { vertical-align: top; }

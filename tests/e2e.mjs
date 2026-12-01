@@ -44,7 +44,7 @@ ok((await page.$$eval('#wpList tbody tr', (r) => r.length)) === 3, 'radial point
 await page.$eval('#rdShow', (e) => { e.value = ''; e.dispatchEvent(new Event('change', { bubbles: true })); }); await sleep(300);
 // v3: measure tool
 await page.click('#measBtn'); await sleep(200);
-const mb = await page.$eval('#map', (e) => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; });
+const mb = await page.$eval('#map', (e) => { e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; });
 const before = await page.$$eval('#wpList tbody tr', (r) => r.length);
 for (const [fx, fy] of [[0.3, 0.4], [0.7, 0.4], [0.7, 0.7]]) { await page.mouse.click(mb.x + mb.w * fx, mb.y + mb.h * fy); await sleep(700); }
 const mt = await page.$eval('#measInfo', (e) => e.textContent);

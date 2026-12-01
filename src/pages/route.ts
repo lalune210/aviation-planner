@@ -14,6 +14,7 @@ import { cacheGet, cacheSet } from '../lib/db.ts';
 import { parseLatLonPair, formatDMS, gcDistance, gcInterpolate, type LatLon } from '../lib/nav.ts';
 import { LAYERS, tileList, downloadTiles, deleteTiles, storageEstimate, MAX_TILES, type BBox } from '../lib/tiles.ts';
 import type { Waypoint } from '../lib/plan.ts';
+import { parseKml, kmlTextFromBytes, importRows, matchRows, routeToKml, type KmlDoc, type ImportRow } from '../lib/kml.ts';
 import { esc, toast, $ } from '../ui.ts';
 
 export const needsTrip = true;
@@ -50,6 +51,23 @@ export function render(view: HTMLElement) {
         <div id="rdInfo" class="small muted"></div>
         <div class="row"><button class="btn primary" id="rdAdd" disabled>+ เพิ่มจุดเข้าเส้นทาง</button><button class="btn" id="rdClr">ล้าง preview</button></div>
         <label>แสดง Radial/DME ของทุกจุดเทียบกับ<input id="rdShow" placeholder="เช่น BKK (ว่าง = ไม่แสดง)" data-upper autocomplete="off" /></label>
+      </div>
+      <div class="card" id="kmlCard">
+        <h3>📂 นำเข้า / ส่งออก KML · KMZ</h3>
+        <p class="muted small">อ่านไฟล์ในเครื่อง (ใช้ออฟไลน์ได้) จาก Google Earth / My Maps · ชื่อจุดที่ตรงกับรหัส ICAO (เช่น "VTBS" หรือ "VTBS - Suvarnabhumi") จะใช้สนามบินจากฐานข้อมูล</p>
+        <input type="file" id="kmlFile" accept=".kml,.kmz,application/vnd.google-earth.kml+xml,application/vnd.google-earth.kmz" />
+        <div id="kmlOpts" class="row wrap" style="display:none">
+          <label class="chk"><input type="checkbox" id="kmlLines" /> รวมจุดยอดของเส้น (LineString/Track)</label>
+          <label class="chk"><input type="checkbox" id="kmlNav" checked /> จับคู่ชื่อกับ VOR/NDB (เช่น BKK)</label>
+        </div>
+        <div id="kmlPrev"></div>
+        <div id="kmlAct" class="row wrap" style="display:none">
+          <button class="btn" id="kmlRev">⇅ กลับลำดับ</button><button class="btn" id="kmlAll">เลือกทั้งหมด</button><button class="btn" id="kmlNone">ไม่เลือก</button>
+          <button class="btn primary" id="kmlAppend">+ ต่อท้ายเส้นทาง</button><button class="btn primary" id="kmlReplace">แทนที่เส้นทาง</button>
+          <button class="btn" id="kmlOverlay">🗺 แสดงเป็นเลเยอร์บนแผนที่เท่านั้น</button>
+        </div>
+        <div class="row wrap"><button class="btn" id="kmlExport">⬇ ส่งออกเส้นทางเป็น KML</button><button class="btn danger" id="kmlOvClr" style="display:none">ล้างเลเยอร์ KML</button></div>
+        <div id="kmlOvList" class="small muted"></div>
       </div>
       <div class="card" id="measCard">
         <div class="row between"><h3>📏 วัดระยะ / ทิศทาง</h3><div class="row"><button class="btn" id="measBtn">เริ่มวัด</button><button class="btn" id="measUndo">↶</button><button class="btn danger" id="measClr">ล้าง</button></div></div>
@@ -313,6 +331,98 @@ export function render(view: HTMLElement) {
   const rdShow = $<HTMLInputElement>('#rdShow', view);
   getLocal<string>('route.rdShow', '').then(async (v) => { rdShow.value = v; showRef = await resolveRef(v); drawList(); });
   rdShow.addEventListener('change', async () => { setLocal('route.rdShow', rdShow.value.trim().toUpperCase()); showRef = await resolveRef(rdShow.value); if (rdShow.value.trim() && !showRef) toast('ไม่พบจุดอ้างอิง', 'err'); drawList(); });
+
+  // ---------- KML / KMZ import ----------
+  let kmlDoc: KmlDoc | null = null, kmlName = '', kmlRows: ImportRow[] = [];
+  const kmlPrev = $('#kmlPrev', view);
+  async function kmlBuild() {
+    if (!kmlDoc) return;
+    const navIdx = new Map<string, Navaid[]>();
+    if ($<HTMLInputElement>('#kmlNav', view).checked) for (const n of (await loadNavaids()).list) { const a = navIdx.get(n.ident); if (a) a.push(n); else navIdx.set(n.ident, [n]); }
+    kmlRows = await matchRows(importRows(kmlDoc, { lineVertices: $<HTMLInputElement>('#kmlLines', view).checked }),
+      { airport: (c) => findAirport(c), navaids: (i) => navIdx.get(i) || [] }, { navaids: $<HTMLInputElement>('#kmlNav', view).checked });
+    kmlDraw();
+  }
+  function kmlDraw() {
+    const shapes = kmlDoc ? kmlDoc.placemarks.reduce((n, p) => n + p.lines.length + p.polygons.length, 0) : 0;
+    const nApt = kmlRows.filter((r) => r.match?.kind === 'airport').length;
+    kmlPrev.innerHTML = kmlDoc ? `<p class="small"><b>${esc(kmlName)}</b>${kmlDoc.name ? ' · ' + esc(kmlDoc.name) : ''} · ${kmlRows.length} จุด (${nApt} สนามบิน) · ${shapes} เส้น/พื้นที่</p>` + (kmlRows.length ? `<div class="scroll" style="max-height:300px"><table class="tbl compact kmlprev"><thead><tr><th></th><th>ชื่อ</th><th>ประเภท</th><th>พิกัด</th><th>Alt</th></tr></thead><tbody>${kmlRows.map((r, i) => {
+      const m = r.match; const lat = m ? m.lat : r.lat, lon = m ? m.lon : r.lon;
+      const type = m?.kind === 'airport' ? `<span class="badge ok">✈ ${esc(m.code)}</span><br><span class="small muted">${esc(m.ref.name)}</span>` : m?.kind === 'navaid' ? `<span class="badge ok">📡 ${esc(m.code)}</span><br><span class="small muted">${esc(m.ref.type)} ${esc(navaidFreq(m.ref))}</span>` : `<span class="badge">${r.source === 'vertex' ? '〰 จุดบนเส้น' : '📍 พิกัด'}</span>`;
+      return `<tr class="${r.include ? '' : 'muted'}"><td><input type="checkbox" data-ki="${i}" ${r.include ? 'checked' : ''} /></td><td>${esc(r.name)}${r.folder ? `<br><span class="small muted">${esc(r.folder)}</span>` : ''}${r.warn ? `<br><span class="small err">⚠ ${esc(r.warn)}</span>` : ''}</td><td>${type}</td><td class="mono small">${formatDMS(lat, 'lat')}<br>${formatDMS(lon, 'lon')}</td><td>${r.altFt != null ? r.altFt + ' ft' : ''}</td></tr>`;
+    }).join('')}</tbody></table></div>` : '<p class="muted small">ไม่มีจุด (Point) – เปิด "รวมจุดยอดของเส้น" หรือแสดงเป็นเลเยอร์</p>') : '';
+    $('#kmlOpts', view).style.display = kmlDoc ? '' : 'none';
+    $('#kmlAct', view).style.display = kmlDoc ? '' : 'none';
+  }
+  $<HTMLInputElement>('#kmlFile', view).addEventListener('change', async (e) => {
+    const f = (e.target as HTMLInputElement).files?.[0]; if (!f) return;
+    try {
+      kmlDoc = parseKml(kmlTextFromBytes(new Uint8Array(await f.arrayBuffer()))); kmlName = f.name;
+      if (!kmlDoc.placemarks.length) throw new Error('ไม่พบ Placemark ในไฟล์');
+      await kmlBuild();
+    } catch (err: any) { kmlDoc = null; kmlRows = []; kmlDraw(); toast('อ่านไฟล์ไม่ได้: ' + err.message, 'err', 6000); }
+  });
+  ['#kmlLines', '#kmlNav'].forEach((id) => $(id, view).addEventListener('change', () => kmlBuild()));
+  kmlPrev.addEventListener('change', (e) => { const c = e.target as HTMLInputElement; if (c.dataset.ki) { kmlRows[+c.dataset.ki].include = c.checked; c.closest('tr')?.classList.toggle('muted', !c.checked); } });
+  $('#kmlRev', view).addEventListener('click', () => { kmlRows.reverse(); kmlDraw(); });
+  $('#kmlAll', view).addEventListener('click', () => { kmlRows.forEach((r) => (r.include = true)); kmlDraw(); });
+  $('#kmlNone', view).addEventListener('click', () => { kmlRows.forEach((r) => (r.include = false)); kmlDraw(); });
+  const rowToWp = (r: ImportRow): Omit<Waypoint, 'id'> => {
+    const altHint = r.altFt != null && r.altFt > 0 ? Math.round(r.altFt / 100) * 100 : null;
+    if (r.match?.kind === 'airport') return fromAirport(r.match.ref);
+    const base = r.match?.kind === 'navaid' ? fromNavaid(r.match.ref) : { name: r.name, ident: r.name.slice(0, 24), lat: +r.lat.toFixed(6), lon: +r.lon.toFixed(6), kind: 'user' as const };
+    return altHint ? { ...base, alt: altHint } : base;
+  };
+  function kmlApply(replace: boolean) {
+    const sel = kmlRows.filter((r) => r.include);
+    if (!sel.length) return toast('ยังไม่ได้เลือกจุด', 'err');
+    if (replace && trip.waypoints.length && !confirm(`แทนที่เส้นทางเดิม (${trip.waypoints.length} จุด) ด้วย ${sel.length} จุดจาก KML?`)) return;
+    if (replace) trip.waypoints = [];
+    const ac = currentAircraft();
+    for (const r of sel) {
+      const w = rowToWp(r); const prev = trip.waypoints[trip.waypoints.length - 1];
+      trip.waypoints.push({ id: uuid(), alt: prev?.alt ?? null, wd: prev?.wd ?? null, ws: prev?.ws ?? null, tas: null, ...w });
+    }
+    if (ac && !trip.tas && ac.tas) trip.tas = ac.tas;
+    trip.waypoints.forEach((w) => { w.terrainFt = null; w.terrainKey = null; });
+    changed(true);
+    toast(`นำเข้า ${sel.length} จุด (${sel.filter((r) => r.match?.kind === 'airport').length} สนามบินจากฐานข้อมูล)`, 'ok');
+  }
+  $('#kmlAppend', view).addEventListener('click', () => kmlApply(false));
+  $('#kmlReplace', view).addEventListener('click', () => kmlApply(true));
+  // overlay-only (training areas, lines): saved on this device, drawn on the map, works offline
+  type Overlay = { id: string; name: string; lines: [number, number][][]; polygons: [number, number][][]; points: { name: string; ll: [number, number] }[] };
+  const ovLayer = L.layerGroup().addTo(map);
+  let overlays: Overlay[] = [];
+  function drawOverlays() {
+    ovLayer.clearLayers();
+    for (const o of overlays) {
+      o.polygons.forEach((r) => L.polygon(r, { color: '#c050ff', weight: 2, fillOpacity: 0.08 }).bindTooltip(o.name, { sticky: true }).addTo(ovLayer));
+      o.lines.forEach((l) => L.polyline(l, { color: '#c050ff', weight: 2, dashArray: '6 4' }).bindTooltip(o.name, { sticky: true }).addTo(ovLayer));
+      o.points.forEach((p) => L.circleMarker(p.ll, { radius: 4, color: '#c050ff', weight: 2, fillOpacity: 0.6 }).bindTooltip(p.name).addTo(ovLayer));
+    }
+    $('#kmlOvClr', view).style.display = overlays.length ? '' : 'none';
+    $('#kmlOvList', view).innerHTML = overlays.length ? 'เลเยอร์ KML: ' + overlays.map((o) => `${esc(o.name)} <button class="btn xs" data-ovrm="${o.id}">✕</button>`).join(' · ') : '';
+  }
+  getLocal<Overlay[]>('route.kmlOverlays', []).then((v) => { if (gone) return; overlays = v || []; drawOverlays(); });
+  $('#kmlOverlay', view).addEventListener('click', async () => {
+    if (!kmlDoc) return;
+    const ll = (p: LatLon) => [+p.lat.toFixed(6), +p.lon.toFixed(6)] as [number, number];
+    const o: Overlay = { id: uuid(), name: kmlDoc.name || kmlName, lines: [], polygons: [], points: [] };
+    for (const pm of kmlDoc.placemarks) { pm.lines.forEach((l) => o.lines.push(l.map(ll))); pm.polygons.forEach((r) => o.polygons.push(r.map(ll))); pm.points.forEach((p) => o.points.push({ name: pm.name, ll: ll(p) })); }
+    overlays.push(o); await setLocal('route.kmlOverlays', overlays); drawOverlays();
+    const all = [...o.lines.flat(), ...o.polygons.flat(), ...o.points.map((p) => p.ll)];
+    if (all.length) map.fitBounds(L.latLngBounds(all).pad(0.2), { animate: false });
+    toast('เพิ่มเลเยอร์ KML บนแผนที่แล้ว (ไม่เปลี่ยนเส้นทาง)', 'ok');
+  });
+  $('#kmlOvList', view).addEventListener('click', async (e) => { const b = (e.target as HTMLElement).closest('[data-ovrm]') as HTMLElement; if (!b) return; overlays = overlays.filter((o) => o.id !== b.dataset.ovrm); await setLocal('route.kmlOverlays', overlays); drawOverlays(); });
+  $('#kmlOvClr', view).addEventListener('click', async () => { overlays = []; await setLocal('route.kmlOverlays', []); drawOverlays(); });
+  $('#kmlExport', view).addEventListener('click', () => {
+    if (!trip.waypoints.length) return toast('ยังไม่มีจุดในเส้นทาง', 'err');
+    const blob = new Blob([routeToKml(trip.name || 'route', trip.waypoints)], { type: 'application/vnd.google-earth.kml+xml' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = (trip.name || 'route').replace(/[^\w\-ก-๙]+/g, '_') + '.kml';
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  });
 
   // ---------- measure tool ----------
   let measuring = false; const meas: LatLon[] = [];
