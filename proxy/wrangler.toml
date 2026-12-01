@@ -1,9 +1,9 @@
-# Cloudflare Workers free plan. Deploy with:  npx wrangler login && npx wrangler deploy   (run it yourself)
+# Cloudflare Workers Free plan (deployed as aviation-wx-proxy on workers.dev).
 name = "aviation-wx-proxy"
 main = "cloudflare-worker.js"
 compatibility_date = "2026-11-01"
 
 [vars]
-# Comma-separated list of origins allowed to use this proxy, e.g. "https://lalune210.github.io,http://localhost:5173"
-# "*" allows any site to use your free quota – restrict it once your app URL is known.
-ALLOWED_ORIGINS = "*"
+# Allowed origins are built in (https://lalune210.github.io + localhost). EXTRA_ORIGINS adds more, comma separated.
+
+EXTRA_ORIGINS = ""

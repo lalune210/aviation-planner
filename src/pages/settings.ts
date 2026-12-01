@@ -4,7 +4,7 @@ import { syncNow, onSyncState } from '../lib/sync.ts';
 import { TILE_CACHE } from '../lib/tiles.ts';
 import { esc, toast, download, pickFile, $ } from '../ui.ts';
 import { datasetStatus, onDatasetChange } from '../lib/datasets.ts';
-import { wxCacheSummary, ageLabel } from '../lib/weather.ts';
+import { wxCacheSummary, ageLabel, DEFAULT_PROXY } from '../lib/weather.ts';
 import { airspaceCacheInfo } from '../lib/airspace.ts';
 import { elevCount } from '../lib/db.ts';
 import { onAutoStatus, runAutoUpdate } from '../lib/autoupdate.ts';
@@ -54,9 +54,9 @@ export function render(view: HTMLElement) {
     <p class="warnbox small">AIRAC: ข้อมูล OurAirports เป็นข้อมูลชุมชน (public domain) ไม่ใช่ข้อมูล AIP/AIRAC ทางการ และไม่ผูกกับรอบ AIRAC 28 วัน – ความถี่ runway และ navaid อาจล้าสมัย ตรวจกับ AIP ฉบับปัจจุบัน (AIRAC cycle ปัจจุบัน: <b id="airac"></b>) ก่อนบินเสมอ</p>
   </div>
   <div class="card"><h2>แหล่งข้อมูลเสริม (ฟรี · ไม่บังคับ · key เก็บในเครื่องนี้เท่านั้น ไม่ส่งออก/ไม่ซิงค์)</h2>
-    <h3>Weather proxy (Cloudflare Worker ของคุณเอง – ฟรี)</h3>
-    <p class="small muted">aviationweather.gov (NOAA) ไม่อนุญาตให้เบราว์เซอร์เรียกข้ามโดเมน (CORS) จึงต้องผ่าน proxy เล็กๆ ที่คุณ deploy เองบน Cloudflare Workers free tier (100,000 request/วัน) – ดูโฟลเดอร์ <span class="mono">proxy/</span> ใน repo · ถ้าไม่ตั้ง แอปจะลองเรียกตรง แล้วใช้ snapshot <span class="mono">wx/latest.json</span> ที่ GitHub Actions สร้างทุก 30 นาที (ถ้าเปิดใช้)</p>
-    <label>Proxy URL<input id="pxy" placeholder="https://aviation-wx-proxy.&lt;you&gt;.workers.dev" autocomplete="off" /></label>
+    <h3>Weather proxy (Cloudflare Worker – ฟรี)</h3>
+    <p class="small muted">aviationweather.gov (NOAA) ไม่อนุญาตให้เบราว์เซอร์เรียกข้ามโดเมน (CORS) แอปจึงใช้ Worker ของแอปบน Cloudflare Workers Free plan (<span class="mono">${DEFAULT_PROXY.replace('https://', '')}</span>) ดึง METAR/TAF/SIGMET/PIREP สดได้ทุกสนามบินทั่วโลก · ถ้า Worker ใช้ไม่ได้ จะใช้ snapshot สำรองจาก GitHub Actions (ทุก 30 นาที) และข้อมูลที่เก็บในเครื่อง · ช่องด้านล่างเว้นว่างไว้ได้ ใส่เฉพาะเมื่อมี proxy ของตัวเอง (จำเป็นสำหรับ FAA NOTAM)</p>
+    <label>Proxy URL ของคุณเอง (ไม่บังคับ)<input id="pxy" placeholder="เว้นว่าง = ใช้ Worker ของแอป" autocomplete="off" /></label>
     <h3>openAIP (airspace overlay)</h3>
     <p class="small muted">สมัครฟรีที่ <a href="https://www.openaip.net" target="_blank" rel="noopener">openaip.net</a> → Profile → API clients → สร้าง API key · ข้อมูล CC BY-NC 4.0 (ใช้ส่วนตัว/ไม่ใช่เชิงพาณิชย์)</p>
     <label>openAIP API key<input id="oak" type="password" autocomplete="off" /></label>
@@ -165,8 +165,7 @@ export function render(view: HTMLElement) {
     toast('บันทึกแล้ว (เก็บในเครื่องนี้เท่านั้น)', 'ok');
   });
   $('#testPxy', view).addEventListener('click', async () => {
-    const p = $<HTMLInputElement>('#pxy', view).value.trim().replace(/\/+$/, ''); const m = $('#keyMsg', view);
-    if (!p) return (m.textContent = 'ยังไม่ได้ใส่ proxy URL');
+    const p = $<HTMLInputElement>('#pxy', view).value.trim().replace(/\/+$/, '') || DEFAULT_PROXY; const m = $('#keyMsg', view);
     try { const r = await fetch(p + '/awc/api/data/metar?ids=KJFK&format=json'); const j = await r.json(); m.textContent = r.ok && Array.isArray(j) ? `✓ ใช้งานได้ (KJFK: ${j[0]?.rawOb || 'ไม่มีข้อมูล'})` : `✗ HTTP ${r.status}`; }
     catch (e: any) { m.textContent = '✗ ' + e.message; }
   });

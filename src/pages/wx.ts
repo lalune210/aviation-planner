@@ -1,6 +1,6 @@
 import { state } from '../app.ts';
 import { getLocal, setLocal } from '../lib/db.ts';
-import { snapshotMeta, refreshStations, getWx, refreshSigmets, refreshPireps, refreshNotams, ageLabel, ageMin, NOTAM_LINKS, type SigmetItem } from '../lib/weather.ts';
+import { noMetarAt, snapshotMeta, refreshStations, getWx, refreshSigmets, refreshPireps, refreshNotams, ageLabel, ageMin, NOTAM_LINKS, type SigmetItem } from '../lib/weather.ts';
 import { decodeMetar, splitTaf, describeMetar, CAT_COLOR } from '../lib/metar.ts';
 import { tripStations } from '../lib/autoupdate.ts';
 import { pointInPolygon } from '../lib/wb.ts';
@@ -30,6 +30,7 @@ export function render(view: HTMLElement) {
   const extraReady = getLocal<string>('wx.extra', '').then((v) => { $<HTMLInputElement>('#wxExtra', view).value = v; });
   $('#wxExtra', view).addEventListener('change', (e) => setLocal('wx.extra', (e.target as HTMLInputElement).value.toUpperCase()));
 
+  let lastLive = false;
   const hhmmZ = (t: number) => new Date(t).toISOString().slice(11, 16) + 'Z';
   const tafValid = (raw: string) => { const m = raw.match(/\b(\d{2})(\d{2})\/(\d{2})(\d{2})\b/); return m ? `ใช้ได้ ${m[1]}/${m[2]}00Z–${m[3]}/${m[4]}00Z` : ''; };
   async function draw() {
@@ -43,12 +44,12 @@ export function render(view: HTMLElement) {
       const d = w.metar ? decodeMetar(w.metar.raw) : null;
       const old = w.metar && ageMin(w.metar.time) > 90;
       cards.push(`<div class="card wxcard"><div class="row between"><h3>${esc(id)} ${d ? `<span class="cat" style="background:${CAT_COLOR[d.category]}">${d.category}</span>` : ''}</h3>
-        <span class="small ${old ? 'err' : 'muted'}">${w.metar ? `สังเกตการณ์ <b>${hhmmZ(w.metar.time)}</b> (อายุ ${ageLabel(w.metar.time)}${old ? ' ⚠ เก่า' : ''}) · ตรวจล่าสุด ${ageLabel(w.metar.fetchedAt)} ที่แล้ว · ${esc(w.metar.source.replace(/snapshot (\S+)/, (_, g) => 'snapshot ' + hhmmZ(Date.parse(g))))}` : meta?.noData.includes(id) ? 'NOAA ไม่มี METAR ของสถานีนี้ (สถานีไม่ส่งรายงานเข้าระบบสากล)' : meta && !meta.stations.includes(id) ? 'ไม่อยู่ในรายการ snapshot อัตโนมัติ (เพิ่มรหัสใน wx-config.json ของ repo)' : 'ยังไม่มีข้อมูลใน cache'}</span></div>
+        <span class="small ${old ? 'err' : 'muted'}">${w.metar ? `สังเกตการณ์ <b>${hhmmZ(w.metar.time)}</b> (อายุ ${ageLabel(w.metar.time)}${old ? ' ⚠ เก่า' : ''}) · ตรวจล่าสุด ${ageLabel(w.metar.fetchedAt)} ที่แล้ว · ${esc(w.metar.source.replace(/snapshot (\S+)/, (_, g) => 'snapshot ' + hhmmZ(Date.parse(g))))}` : (await noMetarAt(id)) || meta?.noData.includes(id) ? 'NOAA ไม่มี METAR ของสถานีนี้ (สถานีไม่ส่งรายงานเข้าระบบสากล หรือรหัสไม่ถูกต้อง)' : navigator.onLine ? 'ยังไม่มีข้อมูล – กด ⟳ อัปเดต' : 'ยังไม่มีข้อมูลใน cache (ออฟไลน์)'}</span></div>
         ${w.metar ? `<pre class="mono raw">${esc(w.metar.raw)}</pre><ul class="small">${describeMetar(d!).map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
         ${w.taf ? `<h4>TAF <span class="muted small">ออก ${hhmmZ(w.taf.time)} (${ageLabel(w.taf.time)} ที่แล้ว) · ${tafValid(w.taf.raw)}${ageMin(w.taf.time) > 420 ? ' <span class="err">⚠ อาจมี TAF ฉบับใหม่กว่า</span>' : ''}</span></h4><div class="taf">${splitTaf(w.taf.raw).map((g) => `<div class="tafline"><span class="cat" style="background:${CAT_COLOR[g.cat]}">${g.cat}</span> <span class="mono">${esc(g.text)}</span></div>`).join('')}</div>` : ''}
       </div>`);
     }
-    const snapLine = meta ? `<p class="small muted">Snapshot อากาศล่าสุด: <b>${hhmmZ(Date.parse(meta.generated))}</b> (${ageLabel(Date.parse(meta.generated))} ที่แล้ว, อัปเดตอัตโนมัติทุก ~10 นาทีโดย GitHub Actions) · ${meta.stations.length} สถานี${meta.noData.length ? ` · ไม่มีรายงานจาก NOAA: ${meta.noData.map(esc).join(' ')}` : ''}</p>` : '';
+    const snapLine = meta && !lastLive ? `<p class="small muted">Snapshot อากาศล่าสุด: <b>${hhmmZ(Date.parse(meta.generated))}</b> (${ageLabel(Date.parse(meta.generated))} ที่แล้ว · สำรองจาก GitHub Actions ทุก ~30 นาที) · ${meta.stations.length} สถานี${meta.noData.length ? ` · ไม่มีรายงานจาก NOAA: ${meta.noData.map(esc).join(' ')}` : ''}</p>` : '';
     list.innerHTML = snapLine + cards.join('') + '<p class="muted small">Flight category ตามเกณฑ์ FAA/NWS (VFR ceiling >3000 ft & vis >5 SM · MVFR 1000–3000 ft / 3–5 SM · IFR 500–<1000 ft / 1–<3 SM · LIFR <500 ft / <1 SM) – ใช้เป็นตัวช่วยดูเท่านั้น เกณฑ์ VMC ตาม ICAO Annex 2 Table 3-1</p>';
   }
   function routeBox(): [number, number, number, number] | null {
@@ -90,13 +91,20 @@ export function render(view: HTMLElement) {
     if (navigator.onLine) {
       src.textContent = 'กำลังอัปเดต…';
       const r = await refreshStations(await stations(), force, force ? 0 : 10);
-      const proxy = await getLocal<string>('wx.proxy', '');
+      if (r.source) lastLive = r.source !== 'snapshot';
       src.innerHTML = r.errors.length && !r.metars
-        ? `⚠ ดึงข้อมูลสดไม่ได้ (${esc(r.errors.join('; '))}). aviationweather.gov ไม่อนุญาต CORS จากเบราว์เซอร์ – ตั้ง proxy ฟรีของคุณเอง (Cloudflare Worker) ในหน้าตั้งค่า หรือใช้ snapshot อัตโนมัติจาก GitHub Actions${r.source === 'snapshot' ? ' (ใช้ snapshot แล้ว)' : ''}`
-        : `แหล่ง: ${esc(r.source || 'cache')} ${proxy ? '(ผ่าน proxy ของคุณ)' : ''} · NOAA aviationweather.gov Data API (ฟรี) · อัปเดตอัตโนมัติทุก 10 นาทีเมื่อออนไลน์ (snapshot ฟรีจาก GitHub Actions)`;
+        ? `⚠ ดึงข้อมูลสดไม่ได้ (${esc(r.errors.join('; '))})${r.source === 'snapshot' ? ' – ใช้ snapshot สำรองจาก GitHub แทน' : ''}`
+        : `แหล่ง: ${esc(r.source || 'cache')} · NOAA aviationweather.gov (ฟรี) · อัปเดตเองทุก ~10 นาทีขณะเปิดแอป (หยุดเมื่อซ่อนแท็บ)`;
     } else src.textContent = '○ ออฟไลน์ – แสดงข้อมูลที่เก็บไว้ล่าสุด (ดูอายุข้อมูลแต่ละรายการ)';
     await draw(); drawSig(); drawPirep(); drawNotam(force);
   }
   $('#wxRefresh', view).addEventListener('click', () => refresh(true).catch((e) => toast(e.message, 'err')));
   extraReady.then(() => { draw(); return refresh(false); }).catch((e) => { $('#wxSrc', view).textContent = '⚠ ' + (e?.message || e); console.warn('wx refresh', e); });
+  // live refresh while this page is open and visible (paused when the tab is hidden; resumes on return)
+  const tick = () => { if (document.visibilityState === 'visible' && navigator.onLine) refresh(false).catch(() => {}); };
+  const timer = setInterval(tick, 10 * 60000);
+  let hiddenAt = 0;
+  const onVis = () => { if (document.visibilityState === 'hidden') hiddenAt = Date.now(); else if (hiddenAt && Date.now() - hiddenAt > 5 * 60000) tick(); };
+  document.addEventListener('visibilitychange', onVis);
+  return () => { clearInterval(timer); document.removeEventListener('visibilitychange', onVis); };
 }

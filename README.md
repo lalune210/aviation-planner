@@ -25,19 +25,21 @@
 
 | ข้อมูล | ความถี่ | วิธี |
 |---|---|---|
-| METAR/TAF ของสนามบินในทริป + SIGMET | ทุก 15 นาที | proxy ของคุณ, เรียกตรง หรือใช้ snapshot `wx/latest.json` |
+| METAR/TAF ของสนามบินในทริป/ที่พิมพ์ + SIGMET/PIREP | ทุก ~10 นาที **เฉพาะตอนเปิดแอปและแท็บแสดงอยู่** (หยุดเมื่อซ่อนแท็บ) | Worker ของแอป (สด, ทุกสนามบินทั่วโลก) → snapshot สาขา `wx-data` (GitHub Actions ทุก 30 นาที) → สำเนาในเว็บ `wx/latest.json` |
 | ภูมิประเทศของขาที่ยังไม่มีข้อมูล | ทุกรอบ (สูงสุด 6 ขา/รอบ) | Open-Meteo Elevation |
 | Airspace ตามแนวเส้นทาง | ทุก 6 ชม. (ถ้ามี key) | openAIP เป็นช่อง 2°×2° แต่ละช่องอายุ 7 วัน |
 | สนามบิน/runway/ความถี่/navaid | ตรวจวันละครั้ง | `HEAD` ดู Last-Modified ของ OurAirports แล้วดาวน์โหลดเมื่อเปลี่ยนและข้อมูลในเครื่องเก่ากว่า N วัน (ค่าเริ่มต้น 7 วัน) แยกวิเคราะห์ใน Web Worker แล้วเก็บใน IndexedDB **ไม่แทนที่** ถ้าข้อมูลใหม่มีน้อยกว่า 80% ของเดิม |
 | ตัวแอป | ทุกชั่วโมง | ตรวจ service worker แล้วแสดงแถบ "มีเวอร์ชันใหม่ – อัปเดตเดี๋ยวนี้" (ไม่บังคับรีโหลดกลางงาน) |
 
-### ทำไม METAR ต้องมี proxy (และทางเลือกฟรี)
-`aviationweather.gov` (NOAA) **ไม่อนุญาต CORS** เบราว์เซอร์จึงเรียกตรงไม่ได้ (ทดสอบแล้ว ธ.ค. 2026) และ public CORS proxy ทุกตัวที่ทดสอบ (allorigins, codetabs, corsproxy.io, thingproxy, cors.eu.org, cors.sh) ใช้ไม่ได้หรือต้องใช้ key จึงมีทางเลือกฟรี 2 ทาง (ใช้ร่วมกันได้):
-1. **Proxy ของคุณเองบน Cloudflare Workers free plan** (100,000 request/วัน ไม่ต้องใช้บัตร): ใช้โค้ดใน `proxy/` ซึ่งมี allowlist เฉพาะ NOAA และ FAA, cache 5 นาที และจำกัด origin ได้ วิธี deploy อยู่ใน `proxy/README.md` (**ยังไม่ได้ deploy ให้**) จากนั้นใส่ URL ที่หน้าตั้งค่า
-2. **Snapshot อัตโนมัติจาก GitHub Actions:** workflow รัน `scripts/fetch-weather.mjs` ทุก 30 นาที (4 request/รอบ) แล้วเขียน `app/wx/latest.json` ตามรายชื่อสนามบินใน `wx-config.json` แอปอ่านไฟล์นี้จากโดเมนเดียวกันเมื่อไม่มี proxy
+### อากาศ: Worker สด + GitHub สำรอง (ฟรีทั้งหมด)
+`aviationweather.gov` (NOAA) **ไม่อนุญาต CORS** เบราว์เซอร์จึงเรียกตรงไม่ได้ แอปจึงดึงอากาศตามลำดับนี้:
+1. **Worker ของแอป** `https://aviation-wx-proxy.clipboard-k7m2.workers.dev` (Cloudflare Workers **Free plan**, workers.dev, ไม่มี billing/KV/R2): ดึง NOAA ตอนที่มีคนใช้แอป ได้ทุกรหัส ICAO ทั่วโลก, allowlist เฉพาะ `metar`, `taf`, `isigmet`, `airsigmet`, `pirep`, ตรวจรูปแบบ input, CORS เฉพาะ `https://lalune210.github.io` (และ localhost สำหรับทดสอบ), cache ด้วย Cache API (METAR 5 นาที, TAF 30 นาที, SIGMET/PIREP 10 นาที) จึงใช้ quota 100,000 request/วัน น้อยมาก โค้ดอยู่ที่ `proxy/cloudflare-worker.js`
+2. **Snapshot สำรองจาก GitHub Actions:** `.github/workflows/weather.yml` รันทุก 30 นาที (`7,37 * * * *`, กดรันเองได้) ดึงสนามบินใน `wx-config.json` แล้วเขียนไฟล์ `latest.json` ลงสาขา `wx-data` (cron ของ GitHub ทำงานแบบ best-effort อาจช้าหรือข้ามบางรอบ)
+3. **สำเนาในเว็บ** `wx/latest.json` ที่สร้างตอน deploy (ใช้ออฟไลน์ผ่าน service worker)
+
 
 ### NOTAM
-ไม่มีแหล่ง NOTAM สากลที่ฟรีและไม่ต้องใช้ key ถ้าต้องการดู NOTAM ในแอป ให้สมัคร **FAA NOTAM API** ฟรี (api.faa.gov) แล้วใส่ client_id/secret ที่หน้าตั้งค่า (ต้องผ่าน proxy ข้อ 1) ข้อมูลครอบคลุมสหรัฐฯ เป็นหลัก ส่วนต่างประเทศอาจไม่ครบ ในแอปมีลิงก์แหล่งทางการ: CAAT eAIP, AEROTHAI AIS, FAA NOTAM Search, ICAO API Data Service และ EAD Basic
+ไม่มีแหล่ง NOTAM สากลที่ฟรีและไม่ต้องใช้ key ถ้าต้องการดู NOTAM ในแอป ให้สมัคร **FAA NOTAM API** ฟรี (api.faa.gov) แล้วใส่ client_id/secret ที่หน้าตั้งค่า (ต้องใช้ proxy ของคุณเอง เพราะ Worker ของแอปไม่ส่งต่อ FAA) ข้อมูลครอบคลุมสหรัฐฯ เป็นหลัก ส่วนต่างประเทศอาจไม่ครบ ในแอปมีลิงก์แหล่งทางการ: CAAT eAIP, AEROTHAI AIS, FAA NOTAM Search, ICAO API Data Service และ EAD Basic
 
 ### การทำงานออฟไลน์และการซิงค์
 * **Service worker:** precache ตัวแอปและชุดข้อมูลทั้ง 4 (~2.5 MB gzip) ส่วน `wx/latest.json` ใช้แบบ network-first
@@ -47,10 +49,10 @@
 ### Deploy ฟรีบน GitHub Pages (บัญชี `lalune210`, คุณ deploy เอง)
 1. สร้าง repo `lalune210/aviation-planner` แล้ว push โฟลเดอร์นี้ (ไม่รวม `node_modules`)
 2. ไปที่ Settings → Pages → Source: **GitHub Actions**
-3. workflow จะทดสอบ build แล้ว deploy `app/` และทุก 30 นาทีจะ build ใหม่พร้อม weather snapshot
+3. workflow `deploy.yml` จะทดสอบ build แล้ว deploy `app/` (และ build ใหม่ทุก 6 ชม.) ส่วน `weather.yml` อัปเดต snapshot ทุก 30 นาที
    * Pages ฟรีต้องเป็น public repo ซึ่งได้ Actions minutes ฟรีไม่จำกัด
    * GitHub จะหยุด schedule ถ้า repo ไม่มีความเคลื่อนไหว 60 วัน
-4. (ไม่บังคับ) deploy proxy ตาม `proxy/README.md` แล้วตั้ง `ALLOWED_ORIGINS=https://lalune210.github.io`
+4. Worker อากาศ deploy แล้วที่ `https://aviation-wx-proxy.clipboard-k7m2.workers.dev` (แก้ไข/deploy ใหม่ได้ตาม `proxy/README.md`)
 
 ### พัฒนาต่อ
 ```bash
@@ -68,7 +70,7 @@ node tests/e2e.mjs; node tests/e2e-v2.mjs; node tests/sync-e2e.mjs   # headless 
 ### ข้อจำกัด
 * **OurAirports:** เป็นข้อมูลชุมชน **ไม่ใช่ AIP/AIRAC** ความถี่/runway/navaid อาจล้าสมัย และ TORA/LDA เป็นค่าประมาณ (ดู AIP AD 2.12/2.13)
 * **Airspace (openAIP):** ต้องใช้ key ฟรีของคุณเอง สัญญาอนุญาต CC BY-NC เป็นข้อมูลชุมชน และต้องตรวจกับ AIP ENR 2/5
-* **อากาศ:** ต้องมี proxy หรือ snapshot · snapshot มีเฉพาะสนามบินใน `wx-config.json` และอายุสูงสุด ~30–60 นาที · PIREP มีมากในสหรัฐฯ
+* **อากาศ:** สดผ่าน Worker · ถ้า Worker ใช้ไม่ได้ snapshot สำรองมีเฉพาะสนามบินใน `wx-config.json` และอาจเก่า ~30–60 นาที · PIREP มีมากในสหรัฐฯ
 * **NOTAM:** ไม่มีแหล่งฟรีแบบไม่ต้องใช้ key (ดูด้านบน)
 * **Performance:** ใช้ตารางที่คุณกรอกจาก POH เท่านั้น ค่าตัวอย่าง C172 เป็นค่าสาธิต · ไม่ extrapolate เกินน้ำหนักสูงสุดของตาราง · ตัวคูณเป็นแบบ POH ทั่วไป และควรตั้งให้ตรงกับเครื่องของคุณ
 * **ลมพยากรณ์ (Open-Meteo):** ใช้ model GFS/ICON (ไม่ใช่ WAFS) จึงเป็นค่าประมาณสำหรับวางแผน
@@ -94,17 +96,17 @@ node tests/e2e.mjs; node tests/e2e-v2.mjs; node tests/sync-e2e.mjs   # headless 
 * **Airspace and other tools:** **openAIP airspace overlay** cached offline; calculator with a formula library; notes.
 
 **Auto-update when online.** This runs on open, on reconnect, when the tab becomes visible and every 5 minutes, within free-tier limits:
-* **Weather:** every 15 min.
+* **Weather:** every ~10 min, only while the app is open and the tab is visible (paused when hidden).
 * **Terrain:** missing terrain is filled in.
 * **Airspace:** every 6 h (with a key).
 * **OurAirports datasets:** a daily `HEAD` Last-Modified check; the download happens only when the data changed and the local copy is older than N days. It is parsed in a worker, stored in IndexedDB, and refused if the new data has fewer than 80% of the current rows.
 * **App:** an hourly service-worker check with an "update available" banner.
 * **Status panel:** Settings shows each source, record counts, dates, the last check and the current AIRAC cycle. It notes that OurAirports is not AIRAC data.
 
-**Weather path.** aviationweather.gov sends no CORS headers, and public CORS proxies all failed in testing. The app tries these in order:
-1. Your own **Cloudflare Worker** (`proxy/`, free plan, allowlisted upstreams, 5-minute edge cache; not deployed for you).
-2. A direct call, in case CORS is ever enabled.
-3. The same-origin **`wx/latest.json`** that the GitHub Actions workflow builds every 30 minutes from `wx-config.json`.
+**Weather path.** aviationweather.gov sends no CORS headers. The app tries these in order:
+1. The app's **Cloudflare Worker** `https://aviation-wx-proxy.clipboard-k7m2.workers.dev` (Workers Free plan, workers.dev only, no KV/R2/billing). It fetches NOAA on demand for any ICAO station, allows only `metar`/`taf`/`isigmet`/`airsigmet`/`pirep`, validates input, allows CORS only from `https://lalune210.github.io` (and localhost), and caches with the Cache API (METAR 5 min, TAF 30 min, SIGMET/PIREP 10 min). A custom proxy URL in Settings overrides it.
+2. The **`wx-data` branch** snapshot written by `.github/workflows/weather.yml` every 30 minutes (cron `7,37 * * * *`, best-effort) for the stations in `wx-config.json`.
+3. The same-origin **`wx/latest.json`** built into each deploy (kept offline by the service worker).
 
 ### Project layout
 ```
@@ -114,7 +116,7 @@ src/lib/     nav, plan (TOC/TOD, night), wb, perf, sun, fpl, metar, weather, air
              datasets (+ dataset-worker), airports, autoupdate, db, merge, sync, magvar, elevation, tiles, expr, formulas
 public/      sw.js, manifest, icons, data/{airports,runways,frequencies,navaids,meta}.json
 scripts/     build-datasets.mjs, fetch-weather.mjs, postbuild.mjs, make-icons.py
-proxy/       cloudflare-worker.js, wrangler.toml, README.md, test-worker.mjs   (template only, not deployed)
+proxy/       cloudflare-worker.js (deployed: aviation-wx-proxy.clipboard-k7m2.workers.dev), wrangler.toml, README.md, test-worker.mjs
 tests/       *.test.ts (unit), e2e.mjs, e2e-v2.mjs (all external APIs mocked), sync-e2e.mjs (mocked GitHub API)
 app/         built static app (generated by `npm run build`, not committed; CI deploys it)
 ```
@@ -127,7 +129,7 @@ app/         built static app (generated by `npm run build`, not committed; CI d
 | Open-Meteo forecast + elevation | winds/temps aloft, terrain | Free for non-commercial use, no key (~10,000 calls/day, 600/min); Copernicus DEM CC-BY 4.0 |
 | openAIP (optional, your key) | airspace | Free account; data CC BY-NC 4.0 |
 | FAA NOTAM API (optional, your key, via proxy) | NOTAM | Free registration; mainly US coverage |
-| Cloudflare Workers free plan (optional) | your CORS proxy | 100,000 requests/day |
+| Cloudflare Workers Free plan | weather Worker (CORS proxy for NOAA) | 100,000 requests/day; edge-cached |
 | GitHub Pages + Actions | hosting, weather snapshot | Free for public repos; schedules pause after 60 days of inactivity |
 | NOAA WMM2025, © OpenStreetMap (ODbL), Esri World Imagery, OpenTopoMap (CC-BY-SA), Leaflet (BSD-2) | variation, maps | as stated |
 
@@ -150,4 +152,4 @@ app/         built static app (generated by `npm run build`, not committed; CI d
 * **`proxy/test-worker.mjs`:** the worker run against mocked upstreams.
 
 ### Limitations
-See the Thai section above. The data is not official AIP/AIRAC data. Weather needs a proxy or the snapshot. NOTAM has no free keyless source. Performance results are only as good as your POH tables. Winds come from NWP models, not WAFS. GPS is an aid only. The app does not file flight plans.
+See the Thai section above. The data is not official AIP/AIRAC data. Live weather comes through the Worker; the GitHub snapshot is the fallback. NOTAM has no free keyless source. Performance results are only as good as your POH tables. Winds come from NWP models, not WAFS. GPS is an aid only. The app does not file flight plans.

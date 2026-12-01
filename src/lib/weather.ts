@@ -1,33 +1,31 @@
 // Aviation weather (METAR/TAF/SIGMET/PIREP) from the free NOAA aviationweather.gov Data API, plus forecast winds
-// aloft from Open-Meteo. aviationweather.gov sends no CORS headers, so a browser needs one of:
-//   1) the user's own free proxy (Cloudflare Worker template in /proxy) – set in Settings
-//   2) direct call (works if the API ever enables CORS, or in a native wrapper)
-//   3) same-origin snapshot ./wx/latest.json produced by the free GitHub Actions workflow (.github/workflows/deploy.yml)
+// aloft from Open-Meteo. aviationweather.gov sends no CORS headers, so the browser uses, in order:
+//   1) the app's weather Worker (Cloudflare Workers Free plan, proxy/cloudflare-worker.js): live, any ICAO station,
+//      fetched on demand and cached ≤5 min (METAR) / 30 min (TAF) at Cloudflare. A custom proxy URL in Settings overrides it.
+//   2) the GitHub Actions snapshot on the "wx-data" branch (every 30 min, stations in wx-config.json)
+//   3) the copy built into the site (./wx/latest.json, also cached offline by the service worker)
 import { cacheGet, cacheSet, cacheKeys, getLocal } from './db.ts';
 
-const AWC = 'https://aviationweather.gov/api/data/';
+export const DEFAULT_PROXY = 'https://aviation-wx-proxy.clipboard-k7m2.workers.dev';
 export interface WxItem { station: string; raw: string; time: number; fetchedAt: number; source: string }
 export interface SigmetItem { id: string; fir?: string; hazard: string; qualifier?: string; raw: string; from: number; to: number; base?: number | null; top?: number | null; coords: { lat: number; lon: number }[] }
 export interface PirepItem { raw: string; lat: number; lon: number; time: number; fl?: number | null; acType?: string }
 
-let directFailedAt = 0;
-async function proxyBase(): Promise<string> { return ((await getLocal<string>('wx.proxy', '')) || '').replace(/\/+$/, ''); }
+/** User's own proxy (Settings) – also the only one used for FAA NOTAM, which the app's Worker does not proxy. */
+async function userProxy(): Promise<string> { return ((await getLocal<string>('wx.proxy', '')) || '').replace(/\/+$/, ''); }
+async function proxyBase(): Promise<string> { return (await userProxy()) || DEFAULT_PROXY; }
 
-/** Fetch an AWC data endpoint via proxy -> direct. Returns parsed JSON and which path worked. */
+/** Fetch an AWC data endpoint through the weather Worker. Returns parsed JSON and which path worked. */
 async function awc(path: string): Promise<{ data: any; source: string }> {
-  const errors: string[] = [];
   const p = await proxyBase();
-  if (p) {
-    try { const r = await fetch(`${p}/awc/api/data/${path}`, { cache: 'no-store' }); if (r.ok) return { data: await r.json(), source: 'proxy' }; errors.push('proxy ' + r.status); }
-    catch (e: any) { errors.push('proxy ' + e.message); }
-  }
-  // direct call: blocked by CORS today; retried at most every 6 h in case NOAA enables CORS (avoids console noise)
-  if (Date.now() - directFailedAt > 6 * 3600000) {
-    try { const r = await fetch(AWC + path, { cache: 'no-store' }); if (r.ok) return { data: await r.json(), source: 'aviationweather.gov' }; errors.push('direct ' + r.status); }
-    catch { directFailedAt = Date.now(); errors.push('direct: CORS/network'); }
-  } else errors.push('direct: CORS (skipped)');
-  throw new Error(errors.join('; '));
+  const label = p === DEFAULT_PROXY ? 'NOAA via Worker (สด)' : 'proxy ของคุณ';
+  let r: Response;
+  try { r = await fetch(`${p}/awc/api/data/${path}`, { cache: 'no-store' }); }
+  catch (e: any) { throw new Error(`${label}: ${e.message}`); }
+  if (!r.ok) throw new Error(`${label}: HTTP ${r.status}`);
+  return { data: await r.json(), source: label };
 }
+
 // Weather snapshot built by the free GitHub Actions job (.github/workflows/weather.yml, every ~10 min), "wx-data" branch:
 //  1) raw.githubusercontent.com (CDN, CORS *, no rate limit, cached ≤5 min)
 //  2) if that fails: the same file via the GitHub REST API (CORS, free; 60 unauthenticated req/h per IP)
@@ -64,6 +62,7 @@ async function snapshot(): Promise<any | null> {
   })();
   return snapP;
 }
+export const noMetarAt = async (id: string) => (await cacheGet<number>('wx', 'nometar:' + id.toUpperCase())) || 0;
 export const snapshotMeta = () => cacheGet<SnapMeta>('wx', 'snap:meta');
 
 export interface WxFetchResult { metars: number; tafs: number; source: string; errors: string[] }
@@ -85,8 +84,11 @@ export async function refreshStations(stations: string[], force = false, minInte
     if (kind === 'metar') res.metars += items.length; else res.tafs += items.length;
   };
   try {
-    const [m, t] = await Promise.all([awc(`metar?ids=${due.join(',')}&format=json`), awc(`taf?ids=${due.join(',')}&format=json`)]);
+    const q = due.slice(0, 60).join(',');
+    const [m, t] = await Promise.all([awc(`metar?ids=${q}&format=json`), awc(`taf?ids=${q}&format=json`)]);
     await store('metar', (m.data || []).map((x: any) => ({ station: x.icaoId, raw: x.rawOb, time: (x.obsTime || 0) * 1000 })), m.source);
+    const got = new Set((m.data || []).map((x: any) => x.icaoId));
+    for (const id of due.slice(0, 60)) await cacheSet('wx', 'nometar:' + id, got.has(id) ? 0 : Date.now());
     await store('taf', (t.data || []).map((x: any) => ({ station: x.icaoId, raw: x.rawTAF, time: Date.parse(x.issueTime) || (x.validTimeFrom || 0) * 1000 })), t.source);
     res.source = m.source;
   } catch (e: any) {
@@ -190,7 +192,7 @@ export async function refreshNotams(icao: string, force = false): Promise<{ item
   const c = await cacheGet<{ items: NotamItem[]; fetchedAt: number }>('notam', key);
   if (!force && c && Date.now() - c.fetchedAt < 30 * 60000) return c;
   const cfg = await getLocal<{ clientId?: string; clientSecret?: string }>('notam.faa', {});
-  const p = await proxyBase();
+  const p = await userProxy();
   if (!cfg.clientId || !cfg.clientSecret || !p || !navigator.onLine) return c || null;
   const r = await fetch(`${p}/faa/notams?icaoLocation=${encodeURIComponent(icao)}&pageSize=200`, { headers: { 'x-faa-client-id': cfg.clientId, 'x-faa-client-secret': cfg.clientSecret }, cache: 'no-store' });
   if (!r.ok) throw new Error('FAA NOTAM ' + r.status);

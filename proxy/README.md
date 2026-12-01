@@ -1,30 +1,31 @@
-# Weather / NOTAM proxy (optional, free, self-hosted)
+# Weather proxy – Cloudflare Worker (Free plan)
 
-**Why it's needed:** `aviationweather.gov` (NOAA) and the FAA NOTAM API don't send CORS headers, so a web app in a browser can't call them directly. Public "CORS proxy" services were tested in 2026-12 and none worked reliably without a key or payment. This worker is a ~70-line proxy that **you** deploy on your own Cloudflare account.
+**Deployed:** https://aviation-wx-proxy.clipboard-k7m2.workers.dev (workers.dev subdomain, Workers Free plan, no billing,
+no KV/R2). The app uses it by default (`DEFAULT_PROXY` in `src/lib/weather.ts`).
 
-**Cost:** Cloudflare Workers Free plan: 100,000 requests/day, no credit card. The worker caches AWC answers for 5 minutes, so normal use is a few hundred requests a day.
+**Why:** `aviationweather.gov` (NOAA) sends no CORS headers, so a browser app cannot call it directly. The Worker fetches it
+on demand when someone uses the app, for any ICAO station worldwide.
 
-## Deploy (you run these yourself; nothing is deployed for you)
-```bash
-cd proxy
-npx wrangler login          # opens the browser to sign in to your free Cloudflare account
-npx wrangler deploy         # prints https://aviation-wx-proxy.<your-subdomain>.workers.dev
-```
-Then in the app go to **Settings → Optional data sources → Proxy URL** and paste that URL, then press **Test proxy**.
-
-Recommended: in `wrangler.toml`, set `ALLOWED_ORIGINS` to your app URL (e.g. `https://lalune210.github.io`) so other sites can't use your quota. Redeploy after changing it.
-
-## Routes
-| Route | Upstream | Key |
+## Routes (GET, JSON only)
+| Route | Notes | Edge cache |
 |---|---|---|
-| `/awc/api/data/{metar,taf,isigmet,airsigmet,gairmet,pirep,stationinfo,cwa,windtemp}` | aviationweather.gov Data API | none |
-| `/faa/notams?icaoLocation=VTBS` | external-api.faa.gov/notamapi/v1/notams | your own free FAA `client_id`/`client_secret`, sent per request in `x-faa-client-id` / `x-faa-client-secret` headers (stored only on your device; the worker never stores them) |
+| `/awc/api/data/metar?ids=VTBS,KJFK&format=json[&hours=1..48]` | 1–60 ICAO ids (3–4 letters/digits) | 5 min |
+| `/awc/api/data/taf?ids=VTBS&format=json` | same ids rule | 30 min |
+| `/awc/api/data/isigmet?format=json`, `/awc/api/data/airsigmet?format=json` | | 10 min |
+| `/awc/api/data/pirep?bbox=S,W,N,E&age=1..24&format=json` | box up to 50°×50° | 10 min |
 
-Anything else returns 400/404, so this is not an open proxy.
+Anything else: 400 (bad input / endpoint) or 404. Requests must come from `https://lalune210.github.io` or
+`http://localhost:*` / `http://127.0.0.1:*` (Origin header checked, CORS returned only for those); others get 403.
+Caching uses the free Cache API per Cloudflare location, which keeps both NOAA load and the daily request count far below
+the free 100,000 requests/day.
 
-## Test locally without deploying
-`node proxy/test-worker.mjs` runs the worker against mocked upstreams.
+## Test
+* `node proxy/test-worker.mjs` – runs the Worker against mocked upstreams (no network).
+* Live: `curl -H 'Origin: https://lalune210.github.io' 'https://aviation-wx-proxy.clipboard-k7m2.workers.dev/awc/api/data/metar?ids=VTBS&format=json'`
 
-## Data terms
-- NOAA/NWS aviationweather.gov: public US-government data; fair use ~100 requests/minute; please keep the 5-minute cache.
-- FAA NOTAM API: free registration at https://api.faa.gov; follow its terms of use.
+## Redeploy
+Either `npx wrangler login && npx wrangler deploy` in this folder, or upload `cloudflare-worker.js` as an ES module
+script named `aviation-wx-proxy` through the Cloudflare API (`PUT /accounts/{id}/workers/scripts/aviation-wx-proxy`) and
+keep its workers.dev route enabled. Stay on the Free plan; nothing here needs a paid feature.
+
+FAA NOTAM is not proxied by this Worker. To use the optional FAA NOTAM API, run your own proxy and enter it in Settings.
